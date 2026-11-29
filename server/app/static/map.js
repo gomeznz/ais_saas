@@ -205,7 +205,7 @@ function layerSwitcher(cfg, hasCharts, hasAerial) {
     show('aerial', base === 'aerial');
     show('charts', base === 'charts');
     show('seamarks', marks);
-    ['nodes-glow', 'nodes-led', 'nodes-shine', 'nodes-flash-glow', 'nodes-flash'].forEach(id => show(id, leds));
+    ['nodes-glow', 'nodes-led', 'nodes-shine', 'nodes-flash-glow', 'nodes-flash', 'nodes-flash-shine'].forEach(id => show(id, leds));
     if (!leds) hideNode();
   };
 
@@ -288,9 +288,11 @@ function connect() {
     // Drawn over an LED for a moment each time that receiver delivers packets.
     map.addSource('node-flash', {type: 'geojson', data: {type: 'FeatureCollection', features: []}});
     map.addLayer({id: 'nodes-flash-glow', type: 'circle', source: 'node-flash',
-      paint: {'circle-radius': 26, 'circle-color': '#8dffb9', 'circle-blur': 1, 'circle-opacity': 0.9}});
+      paint: {'circle-radius': 26, 'circle-color': '#ff9a1f', 'circle-blur': 1, 'circle-opacity': 0.9}});
     map.addLayer({id: 'nodes-flash', type: 'circle', source: 'node-flash',
-      paint: {'circle-radius': 7.5, 'circle-color': '#f2fff7', 'circle-stroke-color': '#35e07a', 'circle-stroke-width': 2.5}});
+      paint: {'circle-radius': 7.5, 'circle-color': '#ff9a1f', 'circle-stroke-color': '#10202c', 'circle-stroke-width': 2.5}});
+    map.addLayer({id: 'nodes-flash-shine', type: 'circle', source: 'node-flash',
+      paint: {'circle-radius': 2.2, 'circle-color': '#fff3d6', 'circle-opacity': 0.85, 'circle-translate': [-1.8, -1.8]}});
     map.addSource('vessels', {type: 'geojson', data: {type: 'FeatureCollection', features: []}});
     map.addLayer({id: 'halo', type: 'circle', source: 'vessels', filter: ['==', ['get', 'sel'], 1],
       paint: {'circle-radius': 17, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#e2574c', 'circle-stroke-width': 2.5}});
