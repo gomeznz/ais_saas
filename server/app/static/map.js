@@ -1,6 +1,6 @@
 // Live map: loads current vessels, then follows updates over a WebSocket.
 const vessels = new Map();
-let map, popup, selected = null, timeoutMin = 60, clockSkew = 0, dirty = true, listDirty = true;
+let isAdmin = false, map, popup, selected = null, timeoutMin = 60, clockSkew = 0, dirty = true, listDirty = true;
 
 const COLOURS = {A: '#1f6feb', B: '#b3478f', sar: '#e2574c', old: '#7d8894'};
 const NAV = ['Under way using engine', 'At anchor', 'Not under command', 'Restricted manoeuvrability',
@@ -112,6 +112,65 @@ function select(mmsi, fly) {
   if (fly) map.flyTo({center: [v.lon, v.lat], zoom: Math.max(map.getZoom(), 11)});
 }
 
+// ---- receiver LEDs ----
+let nodeList = [], nodeNow = 0, nodeTip = null, nodeTipId = null;
+
+async function loadNodes() {
+  try {
+    const d = await api('/api/nodes/map'); nodeList = d.nodes; nodeNow = d.now;
+    drawNodes(); window.aisNodesLoaded = true;
+  } catch (e) {}
+}
+
+function drawNodes() {
+  map.getSource('nodes').setData({type: 'FeatureCollection', features: nodeList.map(n => ({type: 'Feature',
+    geometry: {type: 'Point', coordinates: [n.lon, n.lat]}, properties: {id: n.id, online: n.online ? 1 : 0}}))});
+}
+
+// A receiver just delivered packets: blink its LED, and turn it green if it was red.
+const flashing = new Map();       // node id -> time the flash ends
+function drawFlashes() {
+  const src = map.getSource('node-flash'); if (!src) return;
+  src.setData({type: 'FeatureCollection', features: nodeList.filter(n => flashing.has(n.id)).map(n => ({type: 'Feature',
+    geometry: {type: 'Point', coordinates: [n.lon, n.lat]}, properties: {id: n.id}}))});
+}
+function nodeActivity(m) {
+  const n = nodeList.find(x => x.id === m.id); if (!n) return;
+  n.last_seen = serverNow(); nodeNow = serverNow();
+  n.msgs_24h += m.n; n.msg_total = Number(n.msg_total) + m.n;
+  if (!n.online && n.enabled) { n.online = true; drawNodes(); }
+  if (nodeTipId === n.id && nodeTip) nodeTip.setHTML(nodeHtml(n));
+  const until = Date.now() + 160;
+  flashing.set(n.id, until); drawFlashes();
+  setTimeout(() => { if (flashing.get(n.id) === until) { flashing.delete(n.id); drawFlashes(); } }, 170);
+}
+
+function nodeHtml(n) {
+  const row = (k, v) => `<dt>${k}</dt><dd>${esc(v)}</dd>`;
+  const share = n.msgs_24h ? Math.round(100 * n.firsts_24h / n.msgs_24h) + '%' : '–';
+  const state = n.online ? 'Online' : !n.enabled ? 'Disabled' : n.last_seen == null ? 'Never connected' : 'Offline';
+  return `<div class="pop"><h3><span class="led ${n.online ? 'on' : 'off'}"></span>${esc(n.name)}</h3><dl>
+    ${row('Status', state)}${row('Last heard', ago(n.last_seen == null ? null : nodeNow - n.last_seen))}
+    ${row('Type', n.kind === 'udp' ? 'Dedicated receiver' : 'RTL-SDR node')}
+    ${n.owner_name ? row('Owner', n.owner_name) : ''}
+    ${row('Packets, 24 h', n.msgs_24h.toLocaleString())}${row('First to report', share)}
+    ${row('Best range, 24 h', n.range_24h > 0 ? n.range_24h.toFixed(1) + ' km' : '–')}
+    ${row('Packets in all', Number(n.msg_total).toLocaleString())}</dl></div>`;
+}
+
+function showNode(id) {
+  if (nodeTipId === id) return;
+  const n = nodeList.find(x => x.id === id); if (!n) return;
+  hideNode(); nodeTipId = id; map.getCanvas().style.cursor = 'help';
+  nodeTip = new maplibregl.Popup({offset: 14, closeButton: false, closeOnClick: true, maxWidth: '300px', className: 'nodetip'})
+    .setLngLat([n.lon, n.lat]).setHTML(nodeHtml(n)).addTo(map);
+}
+
+function hideNode() {
+  if (nodeTip) nodeTip.remove();
+  nodeTip = null; nodeTipId = null; map.getCanvas().style.cursor = '';
+}
+
 function clearTrack() { const s = map.getSource('track'); if (s) s.setData({type: 'FeatureCollection', features: []}); }
 
 async function showTrack(mmsi) {
@@ -128,29 +187,85 @@ function apply(u) {
   if (u.mmsi === selected && popup && v.lat != null) popup.setLngLat([v.lon, v.lat]);
 }
 
+// Base layer choice and the seamark overlay. Each browser remembers its own choice.
+function layerSwitcher(cfg, hasCharts, hasAerial) {
+  const remember = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+  const recall = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  const options = [['osm', 'Street map']];
+  if (hasCharts) options.push(['charts', 'Nautical charts']);
+  if (hasAerial) options.push(['aerial', 'Aerial imagery']);
+  let base = recall('ais.base') || cfg.default_layer;
+  if (!options.some(o => o[0] === base)) base = 'osm';
+  let marks = recall('ais.seamarks') === '1';
+  let leds = recall('ais.nodes') !== '0';
+
+  const show = (id, on) => { if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none'); };
+  const applyLayers = () => {
+    show('osm', base !== 'aerial');          // charts sit on top of the street map, which fills the gaps between charts
+    show('aerial', base === 'aerial');
+    show('charts', base === 'charts');
+    show('seamarks', marks);
+    ['nodes-glow', 'nodes-led', 'nodes-shine', 'nodes-flash-glow', 'nodes-flash', 'nodes-flash-shine'].forEach(id => show(id, leds));
+    if (!leds) hideNode();
+  };
+
+  const box = document.createElement('div');
+  box.id = 'layers';
+  box.innerHTML = options.map(([id, name]) =>
+      `<label><input type="radio" name="base" value="${id}" ${id === base ? 'checked' : ''}> ${name}</label>`).join('') +
+    `<hr><label><input type="checkbox" id="marks" ${marks ? 'checked' : ''}> Seamarks</label>` +
+    `<label><input type="checkbox" id="leds" ${leds ? 'checked' : ''}> Receivers</label>` +
+    (hasCharts || !isAdmin ? '' : '<div class="hint">Add nautical charts in <a href="/settings">Settings</a></div>');
+  document.getElementById('map').appendChild(box);
+  box.addEventListener('change', e => {
+    if (e.target.name === 'base') { base = e.target.value; remember('ais.base', base); }
+    if (e.target.id === 'marks') { marks = e.target.checked; remember('ais.seamarks', marks ? '1' : '0'); }
+    if (e.target.id === 'leds') { leds = e.target.checked; remember('ais.nodes', leds ? '1' : '0'); }
+    applyLayers();
+  });
+  applyLayers();
+}
+
 function connect() {
   const el = document.getElementById('link');
   const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
   ws.onopen = () => { el.innerHTML = '<span class="dot ok"></span>live'; };
   ws.onmessage = e => {
     const data = JSON.parse(e.data);
-    (Array.isArray(data) ? data : [data]).forEach(m => { if (m.type === 'vessel') apply(m.vessel); });
+    (Array.isArray(data) ? data : [data]).forEach(m => {
+      if (m.type === 'vessel') apply(m.vessel); else if (m.type === 'node') nodeActivity(m);
+    });
   };
   ws.onclose = () => { el.innerHTML = '<span class="dot bad"></span>reconnecting'; setTimeout(connect, 3000); };
 }
 
 (async () => {
-  if (!await startPage('/')) return;
+  const st = await startPage('/map'); if (!st) return; isAdmin = st.is_admin;
   const first = await api('/api/vessels');
   timeoutMin = first.timeout_min; clockSkew = first.now - Date.now() / 1000;
   first.vessels.forEach(v => vessels.set(v.mmsi, v));
 
+  const cfg = first.map, hasCharts = cfg.charts.length > 0, hasAerial = cfg.aerial.length > 0;
+  const sources = {osm: {type: 'raster', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 19,
+                         attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'},
+    seamarks: {type: 'raster', tiles: ['https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 18,
+               attribution: 'Seamarks © <a href="https://www.openseamap.org">OpenSeaMap</a> contributors'}};
+  const rasters = [{id: 'osm', type: 'raster', source: 'osm'}];
+  if (hasAerial) {
+    sources.aerial = {type: 'raster', tiles: cfg.aerial, tileSize: 256, maxzoom: 20,
+      attribution: 'Imagery © <a href="https://www.linz.govt.nz/linz-copyright">LINZ</a> CC BY 4.0'};
+    rasters.push({id: 'aerial', type: 'raster', source: 'aerial', layout: {visibility: 'none'}});
+  }
+  if (hasCharts) {
+    sources.charts = {type: 'raster', tiles: cfg.charts, tileSize: 256, maxzoom: 18,
+      attribution: 'Charts sourced from <a href="https://data.linz.govt.nz">LINZ Data Service</a>, CC BY 4.0. <b>Not for navigation.</b>'};
+    rasters.push({id: 'charts', type: 'raster', source: 'charts', layout: {visibility: 'none'}});
+  }
+  rasters.push({id: 'seamarks', type: 'raster', source: 'seamarks', layout: {visibility: 'none'}});
+
   map = new maplibregl.Map({
     container: 'map', center: [first.map.lon, first.map.lat], zoom: first.map.zoom,
-    style: {version: 8,
-      sources: {osm: {type: 'raster', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 19,
-                      attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}},
-      layers: [{id: 'sea', type: 'background', paint: {'background-color': '#aad3df'}}, {id: 'osm', type: 'raster', source: 'osm'}]},
+    style: {version: 8, sources, layers: [{id: 'sea', type: 'background', paint: {'background-color': '#aad3df'}}, ...rasters]},
   });
   map.addControl(new maplibregl.NavigationControl(), 'top-right');
   map.addControl(new maplibregl.ScaleControl({unit: 'nautical'}), 'bottom-left');
@@ -161,6 +276,23 @@ function connect() {
     map.addImage('base', square('#2c9c5a', false)); map.addImage('aton', square('#e0a03a', true));
     map.addSource('track', {type: 'geojson', data: {type: 'FeatureCollection', features: []}});
     map.addLayer({id: 'track', type: 'line', source: 'track', paint: {'line-color': '#e2574c', 'line-width': 2.5, 'line-opacity': 0.85}});
+    // Receivers as LEDs: a soft glow, a dark bezel and a bright core. Green = online, red = offline.
+    map.addSource('nodes', {type: 'geojson', data: {type: 'FeatureCollection', features: []}});
+    const ledColour = ['case', ['==', ['get', 'online'], 1], '#35e07a', '#ff4d3d'];
+    map.addLayer({id: 'nodes-glow', type: 'circle', source: 'nodes',
+      paint: {'circle-radius': 15, 'circle-color': ledColour, 'circle-blur': 1, 'circle-opacity': 0.55}});
+    map.addLayer({id: 'nodes-led', type: 'circle', source: 'nodes',
+      paint: {'circle-radius': 6.5, 'circle-color': ledColour, 'circle-stroke-color': '#10202c', 'circle-stroke-width': 2.5}});
+    map.addLayer({id: 'nodes-shine', type: 'circle', source: 'nodes',
+      paint: {'circle-radius': 2, 'circle-color': '#ffffff', 'circle-opacity': 0.55, 'circle-translate': [-1.8, -1.8]}});
+    // Drawn over an LED for a moment each time that receiver delivers packets.
+    map.addSource('node-flash', {type: 'geojson', data: {type: 'FeatureCollection', features: []}});
+    map.addLayer({id: 'nodes-flash-glow', type: 'circle', source: 'node-flash',
+      paint: {'circle-radius': 26, 'circle-color': '#ff9a1f', 'circle-blur': 1, 'circle-opacity': 0.9}});
+    map.addLayer({id: 'nodes-flash', type: 'circle', source: 'node-flash',
+      paint: {'circle-radius': 7.5, 'circle-color': '#ff9a1f', 'circle-stroke-color': '#10202c', 'circle-stroke-width': 2.5}});
+    map.addLayer({id: 'nodes-flash-shine', type: 'circle', source: 'node-flash',
+      paint: {'circle-radius': 2.2, 'circle-color': '#fff3d6', 'circle-opacity': 0.85, 'circle-translate': [-1.8, -1.8]}});
     map.addSource('vessels', {type: 'geojson', data: {type: 'FeatureCollection', features: []}});
     map.addLayer({id: 'halo', type: 'circle', source: 'vessels', filter: ['==', ['get', 'sel'], 1],
       paint: {'circle-radius': 17, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#e2574c', 'circle-stroke-width': 2.5}});
@@ -170,7 +302,14 @@ function connect() {
     map.on('click', 'vessels', e => select(e.features[0].properties.mmsi, false));
     map.on('mouseenter', 'vessels', () => map.getCanvas().style.cursor = 'pointer');
     map.on('mouseleave', 'vessels', () => map.getCanvas().style.cursor = '');
+    map.on('mousemove', 'nodes-led', e => showNode(e.features[0].properties.id));
+    map.on('mouseleave', 'nodes-led', hideNode);
+    map.on('click', 'nodes-led', e => showNode(e.features[0].properties.id));     // touch screens
+    loadNodes(); setInterval(loadNodes, 30000);
+    layerSwitcher(cfg, hasCharts, hasAerial);
     redraw(); drawList(); window.aisReady = true;
+    const want = Number(new URLSearchParams(location.search).get('mmsi'));
+    if (want && vessels.has(want)) select(want, true);
     setInterval(() => { if (dirty) redraw(); }, 1000);
     setInterval(() => { redraw(); drawList(); }, 15000);
     setInterval(() => { if (listDirty) drawList(); }, 3000);

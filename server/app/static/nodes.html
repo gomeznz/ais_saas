@@ -1,18 +1,20 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nodes · AIS Platform</title><link rel="stylesheet" href="/static/app.css"></head>
+<title>Receivers · AIS Platform</title>
+<link rel="stylesheet" href="/static/vendor/maplibre-gl.css">
+<link rel="stylesheet" href="/static/app.css"></head>
 <body>
 <main class="page">
-  <h1>Nodes</h1>
-  <p class="sub">Every receiver that feeds the platform. RTL-SDR nodes connect out to this server with a key; dedicated receivers send raw NMEA over UDP to port <span id="udpport">10110</span>.</p>
+  <h1 id="h1">Receivers</h1>
+  <p class="sub" id="intro"></p>
 
   <div id="keybox" class="msg good" hidden></div>
   <div id="err" class="msg err" hidden></div>
 
-  <div class="card" style="padding:4px 8px">
+  <div class="card" style="padding:4px 8px; overflow-x:auto">
     <table>
-      <thead><tr><th>Node</th><th>Last heard</th><th class="num">Messages (24 h)</th><th class="num">First to report</th><th class="num">Best range (24 h)</th><th>Reported by node</th><th></th></tr></thead>
-      <tbody id="rows"><tr><td colspan="7" class="small">Loading…</td></tr></tbody>
+      <thead><tr><th>Receiver</th><th class="adminonly">Owner</th><th>Last heard</th><th class="num">Packets (24 h)</th><th class="num">First to report</th><th class="num">Best range (24 h)</th><th>Reported by node</th><th></th></tr></thead>
+      <tbody id="rows"><tr><td colspan="8" class="small">Loading…</td></tr></tbody>
     </table>
   </div>
 
@@ -21,27 +23,42 @@
     <div class="card" style="padding:4px 8px"><table><tbody id="unknownrows"></tbody></table></div>
   </div>
 
-  <h2 id="formtitle">Add a node</h2>
+  <h2 id="formtitle">Add a receiver</h2>
   <form id="form" class="card">
     <div class="grid">
       <div><label for="n_name">Name</label><input id="n_name" required maxlength="80" placeholder="e.g. Bluff Hill"></div>
       <div><label for="n_kind">Type</label>
-        <select id="n_kind"><option value="agent">RTL-SDR node (HTTPS, with key)</option><option value="udp">Dedicated receiver (UDP NMEA)</option></select></div>
+        <select id="n_kind"><option value="agent">RTL-SDR node (connects out over HTTPS with a key)</option><option value="udp">Dedicated receiver (sends raw NMEA over UDP)</option></select></div>
       <div id="srcwrap" hidden><label for="n_src">Sends from IP address</label><input id="n_src" placeholder="e.g. 203.0.113.20"></div>
-      <div><label for="n_lat">Antenna latitude (optional)</label><input id="n_lat" type="number" step="any" min="-90" max="90"></div>
-      <div><label for="n_lon">Antenna longitude (optional)</label><input id="n_lon" type="number" step="any" min="-180" max="180"></div>
+      <div class="adminonly"><label for="n_owner">Owner</label><select id="n_owner"></select></div>
       <div><label for="n_enabled">Feed</label><select id="n_enabled"><option value="1">Accepted</option><option value="0">Disabled</option></select></div>
     </div>
-    <p class="small">The antenna position is only used to work out each node's reception range.</p>
-    <p class="actions"><button class="primary" type="submit" id="save">Add node</button><button type="button" id="cancel" hidden>Cancel</button></p>
+    <p class="small" id="kindhint"></p>
+
+    <label>Location: select the antenna's position on the map, or type it in</label>
+    <div id="pick"></div>
+    <div class="grid">
+      <div><label for="n_lat">Latitude</label><input id="n_lat" type="number" step="any" min="-90" max="90"></div>
+      <div><label for="n_lon">Longitude</label><input id="n_lon" type="number" step="any" min="-180" max="180"></div>
+      <div style="align-self:end"><button type="button" id="clearloc">Clear location</button></div>
+    </div>
+    <p class="small">A receiver with a location appears on the live map as a green or red light, and its reception range is worked out from it.</p>
+    <p class="actions"><button class="primary" type="submit" id="save">Add receiver</button><button type="button" id="cancel" hidden>Cancel</button></p>
   </form>
 </main>
+<script src="/static/vendor/maplibre-gl.js"></script>
 <script src="/static/common.js"></script>
 <script>
-let nodes = [], editing = null;
+let nodes = [], editing = null, admin = false, me = null, pick, marker;
 const $ = id => document.getElementById(id);
+const HINT = {
+  agent: 'An RTL-SDR node is given a key. Enter the key on the node\'s own setup page and it connects out to this server; nothing needs opening on its router.',
+  udp: 'A dedicated receiver has no key. Point its NMEA output at this server, UDP port {port}, and enter the public IP address it sends from so its packets are recognised.',
+};
+let udpPort = 10110;
 
 function showErr(e) { $('err').textContent = e.message || e; $('err').hidden = false; }
+function hint() { $('srcwrap').hidden = $('n_kind').value !== 'udp'; $('kindhint').textContent = HINT[$('n_kind').value].replace('{port}', udpPort); }
 
 function reported(n) {
   const s = n.status || {};
@@ -55,16 +72,22 @@ function reported(n) {
 }
 
 function render(data) {
-  nodes = data.nodes;
-  $('udpport').textContent = data.udp_port;
+  nodes = data.nodes; admin = data.is_admin; me = data.me; udpPort = data.udp_port;
+  document.querySelectorAll('.adminonly').forEach(el => el.hidden = !admin);
+  $('h1').textContent = admin ? 'Receivers' : 'My receivers';
+  $('intro').textContent = admin
+    ? 'Every receiver feeding the platform, whoever owns it. Owners sign in and manage their own.'
+    : 'The receivers you own. Change their details, location or type here.';
+  if (admin && !$('n_owner').options.length)
+    $('n_owner').innerHTML = '<option value="">No owner</option>' + data.owners.map(o => `<option value="${o.id}">${esc(o.name)}${o.name !== o.username ? ' (' + esc(o.username) + ')' : ''}</option>`).join('');
   $('rows').innerHTML = nodes.length ? nodes.map(n => {
     const age = n.last_seen == null ? null : data.now - n.last_seen;
-    const cls = !n.enabled ? '' : age == null ? '' : age < 150 ? 'ok' : age < 900 ? 'warn' : 'bad';
     const pct = n.msgs_24h ? Math.round(100 * n.firsts_24h / n.msgs_24h) + '%' : '–';
     return `<tr>
-      <td><span class="dot ${cls}"></span><b>${esc(n.name)}</b><div class="small">${n.kind === 'udp' ? 'Dedicated receiver' : 'RTL-SDR node'}${n.enabled ? '' : ' · disabled'}</div></td>
+      <td><span class="led ${n.online ? 'on' : 'off'}" title="${n.online ? 'Online' : 'Offline'}"></span><b>${esc(n.name)}</b><div class="small">${n.kind === 'udp' ? 'Dedicated receiver' : 'RTL-SDR node'}${n.enabled ? '' : ' · disabled'}${n.lat == null ? ' · no location' : ''}</div></td>
+      ${admin ? `<td>${n.owner_id ? esc(n.owner_name) : '<span class="small">none</span>'}</td>` : ''}
       <td>${ago(age)}<div class="small">${esc(n.last_ip || '')}</div></td>
-      <td class="num">${n.msgs_24h.toLocaleString()}</td>
+      <td class="num">${n.msgs_24h.toLocaleString()}<div class="small">${Number(n.msg_total).toLocaleString()} in all</div></td>
       <td class="num">${pct}</td>
       <td class="num">${n.range_24h > 0 ? n.range_24h.toFixed(1) + ' km' : '–'}</td>
       <td>${reported(n)}</td>
@@ -72,39 +95,80 @@ function render(data) {
         <button data-act="edit" data-id="${n.id}">Edit</button>
         ${n.kind === 'agent' ? `<button data-act="key" data-id="${n.id}">New key</button>` : ''}
         <button class="danger" data-act="del" data-id="${n.id}">Delete</button></div></td></tr>`;
-  }).join('') : '<tr><td colspan="7" class="small">No nodes yet. Add one below.</td></tr>';
+  }).join('') : `<tr><td colspan="8" class="small">No receivers yet. Add one below.</td></tr>`;
   $('unknown').hidden = !data.unknown_udp.length;
   $('unknownrows').innerHTML = data.unknown_udp.map(u =>
     `<tr><td><b>${esc(u.ip)}</b></td><td>${ago(data.now - u.last)}</td><td class="num">${u.datagrams} packets ignored</td>
      <td><button data-act="adopt" data-ip="${esc(u.ip)}">Register this receiver</button></td></tr>`).join('');
+  hint();
 }
 
 async function load() { try { render(await api('/api/nodes')); } catch (e) { showErr(e); } }
 
-function showKey(name, key) {
-  $('keybox').innerHTML = `<b>Key for ${esc(name)}</b>. Paste it into the node's setup page now; it is not shown again.
+function showKey(name, key, why) {
+  $('keybox').innerHTML = `<b>Key for ${esc(name)}</b>. ${esc(why || '')} Paste it into the node's setup page now; it is not shown again.
     <code class="key" id="thekey">${esc(key)}</code><button id="copykey">Copy key</button>`;
   $('keybox').hidden = false;
   $('copykey').onclick = async () => { try { await navigator.clipboard.writeText(key); $('copykey').textContent = 'Copied'; } catch (e) {} };
   $('keybox').scrollIntoView({behavior: 'smooth', block: 'center'});
 }
 
-function resetForm() {
-  editing = null; $('form').reset(); $('n_kind').disabled = false; $('srcwrap').hidden = true;
-  $('formtitle').textContent = 'Add a node'; $('save').textContent = 'Add node'; $('cancel').hidden = true;
+// ---- location picker ----
+function setLoc(lat, lon, move) {
+  $('n_lat').value = lat == null ? '' : Number(lat).toFixed(5);
+  $('n_lon').value = lon == null ? '' : Number(lon).toFixed(5);
+  if (!pick) return;
+  if (lat == null || lon == null) { if (marker) { marker.remove(); marker = null; } return; }
+  if (!marker) marker = new maplibregl.Marker({color: '#2fb3a6', draggable: true}).setLngLat([lon, lat]).addTo(pick)
+    .on('dragend', () => { const p = marker.getLngLat(); setLoc(p.lat, p.lng, false); });
+  else marker.setLngLat([lon, lat]);
+  if (move) pick.jumpTo({center: [lon, lat], zoom: Math.max(pick.getZoom(), 10)});
+}
+function typedLoc() {
+  const lat = parseFloat($('n_lat').value), lon = parseFloat($('n_lon').value);
+  if (isFinite(lat) && isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) setLoc(lat, lon, true);
+}
+async function startPicker() {
+  let view = {lat: -46.6, lon: 168.3, zoom: 8};
+  try { view = (await api('/api/vessels')).map; } catch (e) {}
+  pick = new maplibregl.Map({container: 'pick', center: [view.lon, view.lat], zoom: Math.max(view.zoom - 1, 3),
+    style: {version: 8, sources: {osm: {type: 'raster', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 19,
+      attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}},
+      layers: [{id: 'sea', type: 'background', paint: {'background-color': '#aad3df'}}, {id: 'osm', type: 'raster', source: 'osm'}]}});
+  pick.addControl(new maplibregl.NavigationControl({showCompass: false}), 'top-right');
+  pick.getCanvas().style.cursor = 'crosshair';
+  pick.on('click', e => setLoc(e.lngLat.lat, e.lngLat.lng, false));
+  window.pickMap = pick;
 }
 
-$('n_kind').onchange = () => { $('srcwrap').hidden = $('n_kind').value !== 'udp'; };
+function resetForm() {
+  editing = null; $('form').reset(); setLoc(null, null); hint();
+  $('formtitle').textContent = 'Add a receiver'; $('save').textContent = 'Add receiver'; $('cancel').hidden = true;
+}
+
+$('n_kind').onchange = hint;
+$('n_lat').onchange = typedLoc; $('n_lon').onchange = typedLoc;
+$('clearloc').onclick = () => setLoc(null, null);
 $('cancel').onclick = resetForm;
 
 $('form').onsubmit = async e => {
   e.preventDefault(); $('err').hidden = true;
   const num = id => $(id).value === '' ? null : Number($(id).value);
   const body = {name: $('n_name').value, kind: $('n_kind').value, udp_source: $('n_src').value || null,
-                lat: num('n_lat'), lon: num('n_lon'), enabled: $('n_enabled').value === '1'};
+                lat: num('n_lat'), lon: num('n_lon'), enabled: $('n_enabled').value === '1',
+                owner_id: admin && $('n_owner').value ? Number($('n_owner').value) : null};
   try {
-    if (editing) { await api('/api/nodes/' + editing, 'PUT', body); }
-    else { const r = await api('/api/nodes', 'POST', body); if (r.key) showKey(body.name, r.key); }
+    if (editing) {
+      const was = nodes.find(n => n.id === editing);
+      if (was.kind !== body.kind && !confirm(body.kind === 'agent'
+          ? 'Change this receiver to an RTL-SDR node? It will be given a new key and stops being matched on its IP address.'
+          : 'Change this receiver to a dedicated UDP receiver? Its key stops working and it is matched on its IP address instead.')) return;
+      const r = await api('/api/nodes/' + editing, 'PUT', body);
+      if (r.key) showKey(body.name, r.key, 'The type changed, so this is a new key.');
+    } else {
+      const r = await api('/api/nodes', 'POST', body);
+      if (r.key) showKey(body.name, r.key);
+    }
     resetForm(); load();
   } catch (ex) { showErr(ex); }
 };
@@ -115,9 +179,10 @@ document.addEventListener('click', async e => {
   const n = nodes.find(x => x.id == b.dataset.id);
   try {
     if (b.dataset.act === 'edit') {
-      editing = n.id; $('n_name').value = n.name; $('n_kind').value = n.kind; $('n_kind').disabled = true;
-      $('n_src').value = n.udp_source || ''; $('srcwrap').hidden = n.kind !== 'udp';
-      $('n_lat').value = n.lat ?? ''; $('n_lon').value = n.lon ?? ''; $('n_enabled').value = n.enabled ? '1' : '0';
+      editing = n.id; $('n_name').value = n.name; $('n_kind').value = n.kind;
+      $('n_src').value = n.udp_source || ''; $('n_enabled').value = n.enabled ? '1' : '0';
+      if (admin) $('n_owner').value = n.owner_id || '';
+      setLoc(n.lat, n.lon, true); hint();
       $('formtitle').textContent = 'Edit ' + n.name; $('save').textContent = 'Save changes'; $('cancel').hidden = false;
       $('form').scrollIntoView({behavior: 'smooth'});
     } else if (b.dataset.act === 'key') {
@@ -127,12 +192,16 @@ document.addEventListener('click', async e => {
       if (!confirm(`Delete ${n.name}? Vessel data it supplied is kept.`)) return;
       await api('/api/nodes/' + n.id, 'DELETE'); load();
     } else if (b.dataset.act === 'adopt') {
-      resetForm(); $('n_kind').value = 'udp'; $('srcwrap').hidden = false; $('n_src').value = b.dataset.ip;
+      resetForm(); $('n_kind').value = 'udp'; hint(); $('n_src').value = b.dataset.ip;
       $('form').scrollIntoView({behavior: 'smooth'}); $('n_name').focus();
     }
   } catch (ex) { showErr(ex); }
 });
 
-(async () => { if (!await startPage('/nodes')) return; load(); setInterval(() => { if (!editing) load(); }, 10000); })();
+(async () => {
+  if (!await startPage('/nodes')) return;
+  await load(); startPicker();
+  setInterval(() => { if (!editing) load(); }, 10000);
+})();
 </script>
 </body></html>

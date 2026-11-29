@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AIS receivers</title><link rel="stylesheet" href="/static/app.css"></head>
+<body>
+<div class="pub">
+  <div class="mark" id="mark"></div>
+  <div id="body"><p class="small">Loading…</p></div>
+  <p class="foot" id="foot"></p>
+</div>
+<script src="/static/common.js"></script>
+<script>
+const fmt = n => Number(n).toLocaleString();
+const tile = (label, value, sub) => `<div class="tile"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div><div class="sub">${esc(sub)}</div></div>`;
+
+async function load() {
+  document.getElementById('mark').innerHTML = LOGO + '<span>AIS Platform</span>';
+  const slug = location.pathname.split('/').filter(Boolean).pop();
+  const res = await fetch('/api/public/' + encodeURIComponent(slug));
+  const body = document.getElementById('body');
+  if (!res.ok) { body.innerHTML = '<h1>Page not found</h1><p class="sub">This receiver page does not exist, or its owner has switched it off.</p>'; return; }
+  const d = await res.json(), rx = d.receivers;
+  document.title = d.owner + ' · AIS receivers';
+  const total = rx.reduce((a, r) => a + Number(r.packets_total), 0), day = rx.reduce((a, r) => a + r.packets_24h, 0);
+  const online = rx.filter(r => r.online).length;
+  const share = d.network.packets_total ? (100 * total / d.network.packets_total) : 0;
+  body.innerHTML = `<h1>${esc(d.owner)}</h1>
+    <p class="sub">AIS receivers contributing to the network.</p>
+    <div class="tiles">
+      ${tile('Packets through the network', fmt(total), 'from these receivers, all time')}
+      ${tile('Packets in 24 hours', fmt(day), 'from these receivers')}
+      ${tile('Receivers online', online + ' of ' + rx.length, online === rx.length && rx.length ? 'all feeding' : 'feeding right now')}
+      ${tile('Share of the network', (share >= 10 || share === 0 ? share.toFixed(0) : share.toFixed(1)) + '%', 'of ' + fmt(d.network.packets_total) + ' packets from ' + d.network.nodes + ' receivers')}
+    </div>
+    <div class="card" style="padding:4px 8px; overflow-x:auto"><table>
+      <thead><tr><th>Receiver</th><th>Status</th><th class="num">Packets, 24 h</th><th class="num">Packets, all time</th></tr></thead>
+      <tbody>${rx.map(r => `<tr>
+        <td><span class="led ${r.online ? 'on' : 'off'}"></span><b>${esc(r.name)}</b><div class="small">${r.kind === 'udp' ? 'Dedicated receiver' : 'RTL-SDR node'}</div></td>
+        <td>${r.online ? 'Online' : 'Offline'}<div class="small">${r.last_seen == null ? 'never connected' : 'last heard ' + ago(d.now - r.last_seen)}</div></td>
+        <td class="num">${fmt(r.packets_24h)}</td><td class="num">${fmt(r.packets_total)}</td></tr>`).join('')
+        || '<tr><td colspan="4" class="small">No receivers yet.</td></tr>'}</tbody></table></div>`;
+  document.getElementById('foot').textContent = 'A packet is one AIS message received and passed to the network. Updated ' +
+    new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) + '; refreshes every minute.';
+}
+load().catch(() => {}); setInterval(() => load().catch(() => {}), 60000);
+</script>
+</body></html>

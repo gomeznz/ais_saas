@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard · AIS Platform</title><link rel="stylesheet" href="/static/app.css"></head>
+<body>
+<main class="page">
+  <h1>Dashboard</h1><p class="sub" id="updated">Loading…</p>
+
+  <div class="tiles" id="tiles"></div>
+
+  <div class="card">
+    <h2>AIS messages received</h2>
+    <p class="cap">Unique messages per hour over the last 24 hours, all nodes combined (duplicates between nodes counted once). The last column is the current hour so far.</p>
+    <div class="chart" id="chart"></div>
+    <details class="tbl"><summary>Show as a table</summary>
+      <table class="compact"><thead><tr><th>Hour starting</th><th class="num">Messages</th></tr></thead><tbody id="charttable"></tbody></table>
+    </details>
+  </div>
+
+  <div class="cols">
+    <div class="card">
+      <h2>Most recently heard</h2><p class="cap">Select a vessel to open it on the live map.</p>
+      <table class="compact"><thead><tr><th>Vessel</th><th>MMSI</th><th class="num">Speed</th><th>Heard</th></tr></thead><tbody id="recent"></tbody></table>
+    </div>
+    <div>
+      <div class="card">
+        <h2>Nodes</h2><p class="cap" id="nodecap"></p>
+        <table class="compact"><tbody id="nodes"></tbody></table>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h2>Heard in the last 24 hours</h2><p class="cap">By type of station.</p>
+        <dl class="kv" id="kinds"></dl>
+      </div>
+    </div>
+  </div>
+</main>
+<script src="/static/common.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const fmt = n => Number(n).toLocaleString();
+const hourLabel = t => new Date(t * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+
+const span = m => m < 120 ? m + ' min' : m < 2880 ? Math.round(m / 60) + ' hours' : Math.round(m / 1440) + ' days';
+
+function tile(label, value, sub) {
+  return `<div class="tile"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div><div class="sub">${esc(sub || '')}</div></div>`;
+}
+
+// Column chart: one series, so no legend; hover (or focus) a column for its value.
+function drawChart(series) {
+  const W = 960, H = 220, L = 44, R = 8, T = 10, B = 24, plotW = W - L - R, plotH = H - T - B;
+  const peak = Math.max(...series.map(d => d.n), 1);
+  const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000].find(s => peak / s <= 4) || 200000;
+  const top = Math.ceil(peak / step) * step;
+  const slot = plotW / series.length, bw = Math.min(24, slot - 2);
+  const y = v => T + plotH - (v / top) * plotH;
+  const axis = v => top >= 10000 ? (v / 1000) + 'K' : fmt(v);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Unique AIS messages per hour, last 24 hours">`;
+  for (let v = 0; v <= top; v += step)
+    svg += `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${axis(v)}</text>`;
+  series.forEach((d, i) => {
+    const x = L + i * slot + (slot - bw) / 2, h = (d.n / top) * plotH, r = Math.min(4, h, bw / 2), yy = y(d.n), base = T + plotH;
+    const bar = h > 0 ? `M${x},${base}V${yy + r}a${r},${r} 0 0 1 ${r},${-r}h${bw - 2 * r}a${r},${r} 0 0 1 ${r},${r}V${base}Z` : '';
+    svg += `<rect class="hit" x="${L + i * slot}" y="${T}" width="${slot}" height="${plotH}" data-i="${i}" tabindex="0"/><path class="bar" d="${bar}"/>`;
+    if (i % 3 === 2) svg += `<text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(hourLabel(d.t))}</text>`;
+  });
+  svg += '</svg><div class="tip" hidden></div>';
+  const el = $('chart'); el.innerHTML = svg;
+  const tip = el.querySelector('.tip'), box = el.querySelector('svg');
+  const show = e => {
+    const hit = e.target.closest('.hit'); if (!hit) { tip.hidden = true; return; }
+    const d = series[hit.dataset.i], scale = box.getBoundingClientRect().width / W;
+    tip.innerHTML = `<b>${fmt(d.n)}</b> messages · ${esc(hourLabel(d.t))} to ${esc(hourLabel(d.t + 3600))}`;
+    tip.style.left = Math.max(110, Math.min(box.getBoundingClientRect().width - 110, (L + (Number(hit.dataset.i) + 0.5) * slot) * scale)) + 'px';
+    tip.style.top = (y(d.n) * scale - 6) + 'px'; tip.hidden = false;
+  };
+  el.onmousemove = show; el.onfocusin = show; el.onmouseleave = () => { tip.hidden = true; }; el.onfocusout = () => { tip.hidden = true; };
+  $('charttable').innerHTML = series.slice().reverse().map(d => `<tr><td>${esc(new Date(d.t * 1000).toLocaleString([], {weekday: 'short', hour: 'numeric', minute: '2-digit'}))}</td><td class="num">${fmt(d.n)}</td></tr>`).join('');
+}
+
+async function load() {
+  const d = await api('/api/dashboard'), v = d.vessels;
+  const live = d.nodes.filter(n => n.enabled), online = live.filter(n => n.last_seen != null && d.now - n.last_seen < 150).length;
+  const dayTotal = d.hourly.reduce((a, b) => a + b.n, 0);
+  $('tiles').innerHTML =
+    tile('Vessels in range now', fmt(v.now), 'heard in the last ' + span(d.timeout_min)) +
+    tile('Under way', fmt(v.under_way), 'moving faster than 0.5 kn') +
+    tile('Vessels in 24 hours', fmt(v.day), 'different vessels heard') +
+    tile('Nodes online', `${online} of ${live.length}`, live.length ? (online === live.length ? 'all feeding' : (live.length - online) + ' not feeding') : 'none set up yet') +
+    tile('Messages in 24 hours', dayTotal >= 10000 ? (dayTotal / 1000).toFixed(1) + 'K' : fmt(dayTotal), 'unique, all nodes');
+  drawChart(d.hourly);
+  $('recent').innerHTML = d.recent.map(r => `<tr class="go" data-mmsi="${r.mmsi}" tabindex="0">
+      <td><b>${esc(r.name || 'Name not yet received')}</b>${r.ais_class ? ` <span class="small">Class ${esc(r.ais_class)}</span>` : ''}</td>
+      <td>${esc(r.mmsi)}</td><td class="num">${r.sog != null ? r.sog.toFixed(1) + ' kn' : '–'}</td><td>${ago(d.now - r.last_seen)}</td></tr>`).join('')
+    || '<tr><td colspan="4" class="small">Nothing heard yet. Once a node is feeding, vessels appear here.</td></tr>';
+  $('nodecap').textContent = live.length ? 'Green = heard from in the last couple of minutes.' : 'No nodes yet.';
+  $('nodes').innerHTML = d.nodes.map(n => {
+    const age = n.last_seen == null ? null : d.now - n.last_seen;
+    const cls = !n.enabled ? '' : age == null ? '' : age < 150 ? 'ok' : age < 900 ? 'warn' : 'bad';
+    const state = !n.enabled ? 'Disabled' : age == null ? 'Never connected' : age < 150 ? 'Online' : 'Last heard ' + ago(age);
+    return `<tr><td><span class="dot ${cls}"></span><b>${esc(n.name)}</b></td><td class="small">${n.kind === 'udp' ? 'Dedicated receiver' : 'RTL-SDR node'}</td><td>${esc(state)}</td></tr>`;
+  }).join('');
+  const kinds = [['Class A vessels', v.class_a], ['Class B vessels', v.class_b], ['Base stations', v.base], ['Aids to navigation', v.aton], ['SAR aircraft', v.sar]];
+  $('kinds').innerHTML = kinds.map(([k, n]) => `<dt>${k}</dt><dd>${fmt(n)}</dd>`).join('');
+  $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit', second: '2-digit'}) + '. Refreshes every 30 seconds.';
+}
+
+const openVessel = e => { const r = e.target.closest('tr.go'); if (r && (e.type === 'click' || e.key === 'Enter')) location.href = '/map?mmsi=' + r.dataset.mmsi; };
+document.addEventListener("click", openVessel); document.addEventListener("keydown", openVessel);
+(async () => { if (!await startPage('/')) return; await load(); setInterval(() => load().catch(() => {}), 30000); })();
+</script>
+</body></html>

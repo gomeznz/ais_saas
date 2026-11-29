@@ -1,0 +1,13 @@
+[Unit]
+Description=Install the AIS-catcher decoder for the AIS node (first start only)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/usr/bin/AIS-catcher
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/aisnode-install-decoder --wait
+TimeoutStartSec=3600
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Users · AIS Platform</title><link rel="stylesheet" href="/static/app.css"></head>
+<body>
+<main class="page">
+  <h1>Users</h1>
+  <p class="sub">Administrators manage everything. Owners see the dashboard and live map, and manage their own receivers and public page.</p>
+  <div id="err" class="msg err" hidden></div><div id="ok" class="msg good" hidden></div>
+  <div class="card" style="padding:4px 8px">
+    <table><thead><tr><th>Username</th><th>Email</th><th>Role</th><th class="num">Receivers</th><th>Last sign-in</th><th></th></tr></thead>
+    <tbody id="rows"><tr><td colspan="6" class="small">Loading…</td></tr></tbody></table>
+  </div>
+  <h2 id="formtitle">Add a user</h2>
+  <form id="form" class="card">
+    <div class="grid">
+      <div><label for="f_name">Username</label><input id="f_name" required minlength="2" maxlength="64" pattern="[A-Za-z0-9._@\-]+" autocapitalize="none" spellcheck="false" autocomplete="off"></div>
+      <div><label for="f_role">Role</label><select id="f_role"><option value="0">Owner</option><option value="1">Administrator</option></select></div>
+      <div><label for="f_email">Email (optional)</label><input id="f_email" type="email" maxlength="200" autocomplete="off"></div>
+      <div><label for="f_display">Name shown publicly (optional)</label><input id="f_display" maxlength="80" autocomplete="off"></div>
+      <div><label for="f_pw" id="pwlabel">Password (at least 10 characters)</label><input id="f_pw" type="text" minlength="10" maxlength="256" autocomplete="off"></div>
+    </div>
+    <p class="small" id="pwhint">Give the password to the person; they can change it under their own name at the top right.</p>
+    <p class="actions"><button class="primary" type="submit" id="save">Add user</button><button type="button" id="cancel" hidden>Cancel</button></p>
+  </form>
+</main>
+<script src="/static/common.js"></script>
+<script>
+let users = [], me = null, editing = null;
+const $ = id => document.getElementById(id);
+const say = (id, text) => { $('err').hidden = $('ok').hidden = true; if (text) { $(id).textContent = text; $(id).hidden = false; } };
+
+async function load() {
+  try {
+    const d = await api('/api/users'); users = d.users; me = d.me;
+    $('rows').innerHTML = users.map(u => `<tr>
+      <td><b>${esc(u.username)}</b>${u.id === me ? ' <span class="small">(you)</span>' : ''}${u.display_name ? `<div class="small">${esc(u.display_name)}</div>` : ''}</td>
+      <td>${u.email ? esc(u.email) : '<span class="small">none</span>'}</td>
+      <td>${u.is_admin ? 'Administrator' : 'Owner'}</td>
+      <td class="num">${u.receivers}${u.receivers && u.public_enabled ? ` <a class="small" href="/p/${esc(u.public_slug)}" target="_blank" rel="noopener">public page</a>` : ''}</td>
+      <td>${u.last_login == null ? 'never' : ago(d.now - u.last_login)}</td>
+      <td><div class="actions"><button data-act="edit" data-id="${u.id}">Edit</button>
+        ${u.id === me ? '' : `<button class="danger" data-act="del" data-id="${u.id}">Delete</button>`}</div></td></tr>`).join('');
+  } catch (e) { say('err', e.message); }
+}
+
+function resetForm() {
+  editing = null; $('form').reset(); $('f_name').disabled = false; $('f_pw').required = true;
+  $('formtitle').textContent = 'Add a user'; $('save').textContent = 'Add user'; $('cancel').hidden = true;
+  $('pwlabel').textContent = 'Password (at least 10 characters)';
+}
+$('cancel').onclick = resetForm; $('f_pw').required = true;
+
+$('form').onsubmit = async e => {
+  e.preventDefault(); say();
+  const pw = $('f_pw').value, admin = $('f_role').value === '1';
+  const extra = {email: $('f_email').value.trim() || null, display_name: $('f_display').value.trim() || null};
+  try {
+    if (editing) {
+      await api('/api/users/' + editing, 'PUT', {is_admin: admin, password: pw || null, ...extra});
+      say('ok', pw ? 'Saved. The new password is in force and they have been signed out.' : 'Saved.');
+    } else {
+      await api('/api/users', 'POST', {username: $('f_name').value, password: pw, is_admin: admin, ...extra});
+      say('ok', 'User added.');
+    }
+    resetForm(); load();
+  } catch (ex) { say('err', ex.message); }
+};
+
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button[data-act]'); if (!b) return; say();
+  const u = users.find(x => x.id == b.dataset.id);
+  try {
+    if (b.dataset.act === 'edit') {
+      editing = u.id; $('f_name').value = u.username; $('f_name').disabled = true; $('f_role').value = u.is_admin ? '1' : '0'; $('f_email').value = u.email || ''; $('f_display').value = u.display_name || '';
+      $('f_pw').value = ''; $('f_pw').required = false; $('pwlabel').textContent = 'New password (blank = leave unchanged)';
+      $('formtitle').textContent = 'Edit ' + u.username; $('save').textContent = 'Save changes'; $('cancel').hidden = false;
+      $('form').scrollIntoView({behavior: 'smooth'});
+    } else if (b.dataset.act === 'del') {
+      if (!confirm(`Delete ${u.username}? They are signed out straight away.`)) return;
+      await api('/api/users/' + u.id, 'DELETE'); say('ok', 'User deleted.'); load();
+    }
+  } catch (ex) { say('err', ex.message); }
+});
+
+(async () => { if (!await startPage('/users', true)) return; load(); })();
+</script>
+</body></html>

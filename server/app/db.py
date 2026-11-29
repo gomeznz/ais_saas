@@ -14,6 +14,14 @@ DEFAULT_SETTINGS = {
     "map_lat": "-46.6",
     "map_lon": "168.3",
     "map_zoom": "8",
+    "map_chart_url": "",           # XYZ tile address for nautical chart images (e.g. LINZ Data Service)
+    "map_aerial_url": "",          # XYZ tile address for aerial imagery (e.g. LINZ Basemaps)
+    "map_default_layer": "osm",    # osm | charts | aerial
+    # Listeners (Settings page, Listeners section). 0.0.0.0 = every address on this machine.
+    "web_host": "0.0.0.0",
+    "web_port": "8000",
+    "udp_host": "0.0.0.0",
+    "udp_port": "10110",           # 10110 is the registered port for NMEA 0183 over IP
 }
 
 pool: asyncpg.Pool | None = None

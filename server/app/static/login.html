@@ -1,40 +1,48 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AIS Platform</title><link rel="stylesheet" href="/static/app.css"></head>
+<title>Sign in · AIS Platform</title><link rel="stylesheet" href="/static/app.css"></head>
 <body>
-<div class="center">
-  <div class="card">
-    <h1 id="title">Sign in</h1>
-    <p class="sub" id="sub">AIS Platform</p>
-    <form id="f">
-      <label for="u">Username</label><input id="u" autocomplete="username" required>
-      <label for="p">Password</label><input id="p" type="password" required>
-      <div id="p2wrap" hidden><label for="p2">Password again</label><input id="p2" type="password"></div>
-      <div id="err" class="msg err" hidden></div>
-      <p><button class="primary" id="go" type="submit">Sign in</button></p>
-    </form>
+<div class="signin">
+  <div>
+    <div class="card">
+      <div class="mark" id="mark"></div>
+      <h1 id="title">Sign in</h1>
+      <p class="sub" id="sub">Use your AIS Platform account.</p>
+      <form id="f">
+        <label for="u">Username</label><input id="u" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+        <label for="p">Password</label>
+        <div class="pwrow"><input id="p" type="password" autocomplete="current-password" required><button type="button" id="show">Show</button></div>
+        <div id="p2wrap" hidden><label for="p2">Password again</label><input id="p2" type="password" autocomplete="new-password"></div>
+        <div id="err" class="msg err" role="alert" hidden></div>
+        <p><button class="primary" id="go" type="submit">Sign in</button></p>
+      </form>
+    </div>
+    <p class="foot" id="foot">Forgotten your password? Ask an administrator to reset it.</p>
   </div>
 </div>
 <script src="/static/common.js"></script>
 <script>
 (async () => {
+  const $ = id => document.getElementById(id);
+  $('mark').innerHTML = LOGO + '<span>AIS Platform</span>';
   const st = await api('/api/state');
   const setup = st.setup_needed;
   if (!setup && st.user) { location.href = '/'; return; }
   if (!setup && location.pathname === '/setup') { location.href = '/login'; return; }
   if (setup) {
-    title.textContent = 'Create the administrator account';
-    sub.textContent = 'First run. This account manages nodes and settings.';
-    go.textContent = 'Create account';
-    p2wrap.hidden = false; p.autocomplete = 'new-password';
+    $('title').textContent = 'Create the administrator account';
+    $('sub').textContent = 'First run. This account manages users, nodes and settings.';
+    $('go').textContent = 'Create account'; $('foot').textContent = 'Use a password of at least 10 characters.';
+    $('p2wrap').hidden = false; $('p').autocomplete = 'new-password';
   }
-  f.onsubmit = async e => {
-    e.preventDefault(); err.hidden = true;
+  $('show').onclick = () => { const on = $('p').type === 'password'; $('p').type = on ? 'text' : 'password'; $('show').textContent = on ? 'Hide' : 'Show'; };
+  $('f').onsubmit = async e => {
+    e.preventDefault(); $('err').hidden = true; $('go').disabled = true;
     try {
-      if (setup && p.value !== p2.value) throw new Error('The two passwords do not match');
-      await api(setup ? '/api/setup' : '/api/login', 'POST', {username: u.value, password: p.value});
+      if (setup && $('p').value !== $('p2').value) throw new Error('The two passwords do not match');
+      await api(setup ? '/api/setup' : '/api/login', 'POST', {username: $('u').value, password: $('p').value});
       location.href = '/';
-    } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+    } catch (ex) { $('err').textContent = ex.message; $('err').hidden = false; $('go').disabled = false; }
   };
 })();
 </script>
