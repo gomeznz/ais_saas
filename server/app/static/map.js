@@ -128,6 +128,40 @@ function apply(u) {
   if (u.mmsi === selected && popup && v.lat != null) popup.setLngLat([v.lon, v.lat]);
 }
 
+// Base layer choice and the seamark overlay. Each browser remembers its own choice.
+function layerSwitcher(cfg, hasCharts, hasAerial) {
+  const remember = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+  const recall = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  const options = [['osm', 'Street map']];
+  if (hasCharts) options.push(['charts', 'Nautical charts']);
+  if (hasAerial) options.push(['aerial', 'Aerial imagery']);
+  let base = recall('ais.base') || cfg.default_layer;
+  if (!options.some(o => o[0] === base)) base = 'osm';
+  let marks = recall('ais.seamarks') === '1';
+
+  const show = (id, on) => { if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none'); };
+  const applyLayers = () => {
+    show('osm', base !== 'aerial');          // charts sit on top of the street map, which fills the gaps between charts
+    show('aerial', base === 'aerial');
+    show('charts', base === 'charts');
+    show('seamarks', marks);
+  };
+
+  const box = document.createElement('div');
+  box.id = 'layers';
+  box.innerHTML = options.map(([id, name]) =>
+      `<label><input type="radio" name="base" value="${id}" ${id === base ? 'checked' : ''}> ${name}</label>`).join('') +
+    `<hr><label><input type="checkbox" id="marks" ${marks ? 'checked' : ''}> Seamarks</label>` +
+    (hasCharts ? '' : '<div class="hint">Add nautical charts in <a href="/settings">Settings</a></div>');
+  document.getElementById('map').appendChild(box);
+  box.addEventListener('change', e => {
+    if (e.target.name === 'base') { base = e.target.value; remember('ais.base', base); }
+    if (e.target.id === 'marks') { marks = e.target.checked; remember('ais.seamarks', marks ? '1' : '0'); }
+    applyLayers();
+  });
+  applyLayers();
+}
+
 function connect() {
   const el = document.getElementById('link');
   const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
@@ -145,12 +179,27 @@ function connect() {
   timeoutMin = first.timeout_min; clockSkew = first.now - Date.now() / 1000;
   first.vessels.forEach(v => vessels.set(v.mmsi, v));
 
+  const cfg = first.map, hasCharts = cfg.charts.length > 0, hasAerial = cfg.aerial.length > 0;
+  const sources = {osm: {type: 'raster', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 19,
+                         attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'},
+    seamarks: {type: 'raster', tiles: ['https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 18,
+               attribution: 'Seamarks © <a href="https://www.openseamap.org">OpenSeaMap</a> contributors'}};
+  const rasters = [{id: 'osm', type: 'raster', source: 'osm'}];
+  if (hasAerial) {
+    sources.aerial = {type: 'raster', tiles: cfg.aerial, tileSize: 256, maxzoom: 20,
+      attribution: 'Imagery © <a href="https://www.linz.govt.nz/linz-copyright">LINZ</a> CC BY 4.0'};
+    rasters.push({id: 'aerial', type: 'raster', source: 'aerial', layout: {visibility: 'none'}});
+  }
+  if (hasCharts) {
+    sources.charts = {type: 'raster', tiles: cfg.charts, tileSize: 256, maxzoom: 18,
+      attribution: 'Charts sourced from <a href="https://data.linz.govt.nz">LINZ Data Service</a>, CC BY 4.0. <b>Not for navigation.</b>'};
+    rasters.push({id: 'charts', type: 'raster', source: 'charts', layout: {visibility: 'none'}});
+  }
+  rasters.push({id: 'seamarks', type: 'raster', source: 'seamarks', layout: {visibility: 'none'}});
+
   map = new maplibregl.Map({
     container: 'map', center: [first.map.lon, first.map.lat], zoom: first.map.zoom,
-    style: {version: 8,
-      sources: {osm: {type: 'raster', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 19,
-                      attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}},
-      layers: [{id: 'sea', type: 'background', paint: {'background-color': '#aad3df'}}, {id: 'osm', type: 'raster', source: 'osm'}]},
+    style: {version: 8, sources, layers: [{id: 'sea', type: 'background', paint: {'background-color': '#aad3df'}}, ...rasters]},
   });
   map.addControl(new maplibregl.NavigationControl(), 'top-right');
   map.addControl(new maplibregl.ScaleControl({unit: 'nautical'}), 'bottom-left');
@@ -170,6 +219,7 @@ function connect() {
     map.on('click', 'vessels', e => select(e.features[0].properties.mmsi, false));
     map.on('mouseenter', 'vessels', () => map.getCanvas().style.cursor = 'pointer');
     map.on('mouseleave', 'vessels', () => map.getCanvas().style.cursor = '');
+    layerSwitcher(cfg, hasCharts, hasAerial);
     redraw(); drawList(); window.aisReady = true;
     setInterval(() => { if (dirty) redraw(); }, 1000);
     setInterval(() => { redraw(); drawList(); }, 15000);

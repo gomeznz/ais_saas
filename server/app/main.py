@@ -4,6 +4,7 @@ import ipaddress
 import json
 import logging
 import pathlib
+import re
 import time
 from contextlib import asynccontextmanager
 
@@ -274,7 +275,10 @@ async def vessels(user=Depends(security.require_user)):
     return {
         "vessels": [_row(r) for r in rows],
         "timeout_min": float(s["vessel_timeout_min"]),
-        "map": {"lat": float(s["map_lat"]), "lon": float(s["map_lon"]), "zoom": float(s["map_zoom"])},
+        "map": {"lat": float(s["map_lat"]), "lon": float(s["map_lon"]), "zoom": float(s["map_zoom"]),
+                "charts": tile_urls(s["map_chart_url"]) if s["map_chart_url"] else [],
+                "aerial": tile_urls(s["map_aerial_url"]) if s["map_aerial_url"] else [],
+                "default_layer": s["map_default_layer"]},
         "now": time.time(),
     }
 
@@ -403,6 +407,31 @@ async def delete_node(node_id: int, user=Depends(security.require_user)):
 
 # ---- settings ---------------------------------------------------------------
 
+_SUBDOMAINS = re.compile(r"\{([a-z])-([a-z])\}")
+
+
+def clean_tile_url(value: str) -> str:
+    """Check a pasted XYZ tile address. Blank is allowed (layer not offered)."""
+    v = (value or "").strip()
+    if not v:
+        return ""
+    # LINZ also hands out the WMTS spelling of the same address.
+    v = v.replace("{TileMatrix}", "{z}").replace("{TileCol}", "{x}").replace("{TileRow}", "{y}")
+    if len(v) > 600 or not v.startswith("https://") or re.search(r"[\s\"'<>]", v):
+        raise HTTPException(400, "A tile address must be a single https:// address")
+    if not all(tok in v for tok in ("{z}", "{x}", "{y}")):
+        raise HTTPException(400, "A tile address must contain {z}, {x} and {y}")
+    return v
+
+
+def tile_urls(v: str) -> list[str]:
+    """Expand a 'tiles-{a-d}.example' style address into one address per subdomain."""
+    m = _SUBDOMAINS.search(v)
+    if not m:
+        return [v]
+    return [v[:m.start()] + chr(c) + v[m.end():] for c in range(ord(m.group(1)), ord(m.group(2)) + 1)][:8]
+
+
 class SettingsIn(BaseModel):
     retention_days: int = Field(ge=1, le=3650)
     position_interval_s: int = Field(ge=0, le=3600)
@@ -410,6 +439,9 @@ class SettingsIn(BaseModel):
     map_lat: float = Field(ge=-90, le=90)
     map_lon: float = Field(ge=-180, le=180)
     map_zoom: float = Field(ge=1, le=18)
+    map_chart_url: str = Field(default="", max_length=600)
+    map_aerial_url: str = Field(default="", max_length=600)
+    map_default_layer: str = Field(default="osm", pattern="^(osm|charts|aerial)$")
 
 
 @app.get("/api/settings")
@@ -419,6 +451,8 @@ async def get_settings(user=Depends(security.require_user)):
 
 @app.put("/api/settings")
 async def put_settings(body: SettingsIn, user=Depends(security.require_user)):
+    body.map_chart_url = clean_tile_url(body.map_chart_url)
+    body.map_aerial_url = clean_tile_url(body.map_aerial_url)
     await db.put_settings({k: str(v) for k, v in body.model_dump().items()})
     await ingestor.reload()
     return {"ok": True}

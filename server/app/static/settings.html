@@ -17,6 +17,16 @@
       <div><label for="map_lon">Starting longitude</label><input id="map_lon" type="number" step="any" min="-180" max="180" required></div>
       <div><label for="map_zoom">Starting zoom (1 to 18)</label><input id="map_zoom" type="number" step="any" min="1" max="18" required></div>
     </div>
+    <h2>Map layers</h2>
+    <p class="small">The street map and the OpenSeaMap seamark overlay are always available. Paste a tile address below to add a layer to the live map's layer switcher; leave it blank to leave that layer out. The address contains your LINZ key, so it is only sent to signed-in users.</p>
+    <label for="map_chart_url">Nautical charts tile address (LINZ Data Service)</label>
+    <input id="map_chart_url" placeholder="https://…/services;key=…/tiles/v4/set=4759/EPSG:3857/{z}/{x}/{y}.png" autocomplete="off" spellcheck="false">
+    <p class="small">Sign in at data.linz.govt.nz, open a chart set such as "South Island Charts" (set 4759), choose Services and APIs, then copy the XYZ address for Web Mercator (EPSG:3857).</p>
+    <label for="map_aerial_url">Aerial imagery tile address (LINZ Basemaps)</label>
+    <input id="map_aerial_url" placeholder="https://basemaps.linz.govt.nz/…/{z}/{x}/{y}.webp?api=…" autocomplete="off" spellcheck="false">
+    <p class="small">At basemaps.linz.govt.nz, pick Aerial imagery and copy the XYZ address it offers (WebMercatorQuad).</p>
+    <div class="grid"><div><label for="map_default_layer">Layer shown first</label>
+      <select id="map_default_layer"><option value="osm">Street map</option><option value="charts">Nautical charts</option><option value="aerial">Aerial imagery</option></select></div></div>
     <div id="note" class="msg" hidden></div>
     <p><button class="primary" type="submit">Save settings</button></p>
   </form>
@@ -26,11 +36,14 @@
 (async () => {
   if (!await startPage('/settings')) return;
   const keys = ['retention_days', 'position_interval_s', 'vessel_timeout_min', 'map_lat', 'map_lon', 'map_zoom'];
+  const text = ['map_chart_url', 'map_aerial_url', 'map_default_layer'];
   const s = await api('/api/settings');
+  text.forEach(k => document.getElementById(k).value = s[k]);
   keys.forEach(k => document.getElementById(k).value = s[k]);
   f.onsubmit = async e => {
     e.preventDefault();
     const body = {}; keys.forEach(k => body[k] = Number(document.getElementById(k).value));
+    text.forEach(k => body[k] = document.getElementById(k).value.trim());
     try { await api('/api/settings', 'PUT', body); note.className = 'msg good'; note.textContent = 'Saved.'; }
     catch (ex) { note.className = 'msg err'; note.textContent = ex.message; }
     note.hidden = false;

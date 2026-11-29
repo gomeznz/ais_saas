@@ -49,3 +49,8 @@ code.key { display:block; padding:10px; margin:8px 0; background:#0b151d; border
 .pop h3 { margin:0 0 6px; font-size:15px; } .pop dl { display:grid; grid-template-columns:auto 1fr; gap:2px 12px; margin:0 0 8px; }
 .pop dt { color:var(--dim); } .pop dd { margin:0; }
 @media (max-width:720px) { #side { display:none; } }
+#layers { position:absolute; top:10px; left:10px; z-index:2; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 12px; font-size:13px; box-shadow:0 2px 8px rgba(0,0,0,.3); }
+#layers label { display:block; color:var(--text); font-size:13px; margin:3px 0; cursor:pointer; }
+#layers input { width:auto; margin-right:6px; }
+#layers hr { border:0; border-top:1px solid var(--line); margin:6px 0; }
+#layers .hint { color:var(--dim); font-size:12px; margin-top:6px; max-width:170px; }

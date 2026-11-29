@@ -14,6 +14,9 @@ DEFAULT_SETTINGS = {
     "map_lat": "-46.6",
     "map_lon": "168.3",
     "map_zoom": "8",
+    "map_chart_url": "",           # XYZ tile address for nautical chart images (e.g. LINZ Data Service)
+    "map_aerial_url": "",          # XYZ tile address for aerial imagery (e.g. LINZ Basemaps)
+    "map_default_layer": "osm",    # osm | charts | aerial
 }
 
 pool: asyncpg.Pool | None = None

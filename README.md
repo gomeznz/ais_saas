@@ -29,7 +29,16 @@ Open `http://<vm-address>:8000`. The first visit asks you to create the administ
 
 - **Live map**: vessels, base stations and aids to navigation; click one for details and its last 24 h track.
 - **Nodes**: add a node, get its key, see each node's status and contribution.
-- **Settings**: history retention, track point spacing, map starting view.
+- **Settings**: history retention, track point spacing, map starting view, map layers.
+
+### Map layers
+
+The live map has a layer switcher. The street map (OpenStreetMap) and a seamark overlay (OpenSeaMap) are built in. Two more layers appear once their tile address is pasted into Settings:
+
+- **Nautical charts**: LINZ chart images from the LINZ Data Service (free account and API key). Open a chart set such as "South Island Charts" (set 4759), choose Services and APIs, and copy the XYZ address for Web Mercator (EPSG:3857). The charts are drawn over the street map, which fills the areas no chart covers. LINZ chart images are not corrected for Notices to Mariners and are **not for navigation**; the map says so whenever they are shown.
+- **Aerial imagery**: copy the XYZ address offered at basemaps.linz.govt.nz.
+
+Any XYZ tile service works in either box. The address includes your key and is sent to signed-in browsers, so restrict the key to your site's domain in the LINZ account if you publish the platform.
 
 To update later: `git pull && sudo docker compose up -d --build`. Database changes are applied automatically at start-up.
 
@@ -67,7 +76,7 @@ Point the receiver's NMEA output at `<server-address>:10110` (UDP), then registe
 ## Things to know
 
 - The database is not published outside Docker; its password in `docker-compose.yml` only matters inside that private network.
-- Map tiles come from OpenStreetMap's public tile server, which is fine for light use. A heavily used public deployment should switch to a tile provider or self-hosted tiles.
+- Street map tiles come from OpenStreetMap's public tile server, which is fine for light use. A heavily used public deployment should switch to a tile provider or self-hosted tiles.
 - AIS is not a safety system here: RTL-SDR reception is weaker than a dedicated receiver, and coverage has gaps.
 
 ## Development
