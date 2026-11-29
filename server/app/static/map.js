@@ -118,10 +118,31 @@ let nodeList = [], nodeNow = 0, nodeTip = null, nodeTipId = null;
 async function loadNodes() {
   try {
     const d = await api('/api/nodes/map'); nodeList = d.nodes; nodeNow = d.now;
-    map.getSource('nodes').setData({type: 'FeatureCollection', features: nodeList.map(n => ({type: 'Feature',
-      geometry: {type: 'Point', coordinates: [n.lon, n.lat]}, properties: {id: n.id, online: n.online ? 1 : 0}}))});
-    window.aisNodesLoaded = true;
+    drawNodes(); window.aisNodesLoaded = true;
   } catch (e) {}
+}
+
+function drawNodes() {
+  map.getSource('nodes').setData({type: 'FeatureCollection', features: nodeList.map(n => ({type: 'Feature',
+    geometry: {type: 'Point', coordinates: [n.lon, n.lat]}, properties: {id: n.id, online: n.online ? 1 : 0}}))});
+}
+
+// A receiver just delivered packets: blink its LED, and turn it green if it was red.
+const flashing = new Map();       // node id -> time the flash ends
+function drawFlashes() {
+  const src = map.getSource('node-flash'); if (!src) return;
+  src.setData({type: 'FeatureCollection', features: nodeList.filter(n => flashing.has(n.id)).map(n => ({type: 'Feature',
+    geometry: {type: 'Point', coordinates: [n.lon, n.lat]}, properties: {id: n.id}}))});
+}
+function nodeActivity(m) {
+  const n = nodeList.find(x => x.id === m.id); if (!n) return;
+  n.last_seen = serverNow(); nodeNow = serverNow();
+  n.msgs_24h += m.n; n.msg_total = Number(n.msg_total) + m.n;
+  if (!n.online && n.enabled) { n.online = true; drawNodes(); }
+  if (nodeTipId === n.id && nodeTip) nodeTip.setHTML(nodeHtml(n));
+  const until = Date.now() + 160;
+  flashing.set(n.id, until); drawFlashes();
+  setTimeout(() => { if (flashing.get(n.id) === until) { flashing.delete(n.id); drawFlashes(); } }, 170);
 }
 
 function nodeHtml(n) {
@@ -184,7 +205,7 @@ function layerSwitcher(cfg, hasCharts, hasAerial) {
     show('aerial', base === 'aerial');
     show('charts', base === 'charts');
     show('seamarks', marks);
-    ['nodes-glow', 'nodes-led', 'nodes-shine'].forEach(id => show(id, leds));
+    ['nodes-glow', 'nodes-led', 'nodes-shine', 'nodes-flash-glow', 'nodes-flash'].forEach(id => show(id, leds));
     if (!leds) hideNode();
   };
 
@@ -211,7 +232,9 @@ function connect() {
   ws.onopen = () => { el.innerHTML = '<span class="dot ok"></span>live'; };
   ws.onmessage = e => {
     const data = JSON.parse(e.data);
-    (Array.isArray(data) ? data : [data]).forEach(m => { if (m.type === 'vessel') apply(m.vessel); });
+    (Array.isArray(data) ? data : [data]).forEach(m => {
+      if (m.type === 'vessel') apply(m.vessel); else if (m.type === 'node') nodeActivity(m);
+    });
   };
   ws.onclose = () => { el.innerHTML = '<span class="dot bad"></span>reconnecting'; setTimeout(connect, 3000); };
 }
@@ -262,6 +285,12 @@ function connect() {
       paint: {'circle-radius': 6.5, 'circle-color': ledColour, 'circle-stroke-color': '#10202c', 'circle-stroke-width': 2.5}});
     map.addLayer({id: 'nodes-shine', type: 'circle', source: 'nodes',
       paint: {'circle-radius': 2, 'circle-color': '#ffffff', 'circle-opacity': 0.55, 'circle-translate': [-1.8, -1.8]}});
+    // Drawn over an LED for a moment each time that receiver delivers packets.
+    map.addSource('node-flash', {type: 'geojson', data: {type: 'FeatureCollection', features: []}});
+    map.addLayer({id: 'nodes-flash-glow', type: 'circle', source: 'node-flash',
+      paint: {'circle-radius': 26, 'circle-color': '#8dffb9', 'circle-blur': 1, 'circle-opacity': 0.9}});
+    map.addLayer({id: 'nodes-flash', type: 'circle', source: 'node-flash',
+      paint: {'circle-radius': 7.5, 'circle-color': '#f2fff7', 'circle-stroke-color': '#35e07a', 'circle-stroke-width': 2.5}});
     map.addSource('vessels', {type: 'geojson', data: {type: 'FeatureCollection', features: []}});
     map.addLayer({id: 'halo', type: 'circle', source: 'vessels', filter: ['==', ['get', 'sel'], 1],
       paint: {'circle-radius': 17, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#e2574c', 'circle-stroke-width': 2.5}});

@@ -301,6 +301,8 @@ class Ingestor:
                 )
         for u in updates.values():
             self.hub.broadcast({"type": "vessel", "vessel": u})
+        if complete:            # lets the live map blink this node's LED
+            self.hub.broadcast({"type": "node", "id": node_id, "n": complete})
         return accepted
 
     def _plan(self, info: dict, ts: float, node_id: int, ops: list, updates: dict) -> None:
