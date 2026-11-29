@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live map · AIS Platform</title>
+<link rel="stylesheet" href="/static/vendor/maplibre-gl.css">
+<link rel="stylesheet" href="/static/app.css"></head>
+<body>
+<div id="wrap">
+  <aside id="side">
+    <div class="top">
+      <input id="search" placeholder="Search name, MMSI or callsign" autocomplete="off">
+      <div id="count"><span id="total">0 on map</span><span id="link"><span class="dot"></span>connecting</span></div>
+    </div>
+    <div id="list"></div>
+  </aside>
+  <div id="map"></div>
+</div>
+<script src="/static/vendor/maplibre-gl.js"></script>
+<script src="/static/common.js"></script>
+<script src="/static/map.js"></script>
+</body></html>

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings · AIS Platform</title><link rel="stylesheet" href="/static/app.css"></head>
+<body>
+<main class="page">
+  <h1>Settings</h1><p class="sub">Changes apply straight away. Nothing here needs a restart.</p>
+  <form id="f" class="card">
+    <h2 style="margin-top:0">History</h2>
+    <div class="grid">
+      <div><label for="retention_days">Keep position history for (days)</label><input id="retention_days" type="number" min="1" max="3650" required></div>
+      <div><label for="position_interval_s">Store a track point at most every (seconds)</label><input id="position_interval_s" type="number" min="0" max="3600" required></div>
+    </div>
+    <h2>Live map</h2>
+    <div class="grid">
+      <div><label for="vessel_timeout_min">Hide vessels not heard for (minutes)</label><input id="vessel_timeout_min" type="number" min="1" max="10080" required></div>
+      <div><label for="map_lat">Starting latitude</label><input id="map_lat" type="number" step="any" min="-90" max="90" required></div>
+      <div><label for="map_lon">Starting longitude</label><input id="map_lon" type="number" step="any" min="-180" max="180" required></div>
+      <div><label for="map_zoom">Starting zoom (1 to 18)</label><input id="map_zoom" type="number" step="any" min="1" max="18" required></div>
+    </div>
+    <div id="note" class="msg" hidden></div>
+    <p><button class="primary" type="submit">Save settings</button></p>
+  </form>
+</main>
+<script src="/static/common.js"></script>
+<script>
+(async () => {
+  if (!await startPage('/settings')) return;
+  const keys = ['retention_days', 'position_interval_s', 'vessel_timeout_min', 'map_lat', 'map_lon', 'map_zoom'];
+  const s = await api('/api/settings');
+  keys.forEach(k => document.getElementById(k).value = s[k]);
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const body = {}; keys.forEach(k => body[k] = Number(document.getElementById(k).value));
+    try { await api('/api/settings', 'PUT', body); note.className = 'msg good'; note.textContent = 'Saved.'; }
+    catch (ex) { note.className = 'msg err'; note.textContent = ex.message; }
+    note.hidden = false;
+  };
+})();
+</script>
+</body></html>

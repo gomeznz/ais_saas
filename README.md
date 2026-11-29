@@ -1,0 +1,90 @@
+# AIS Platform
+
+Self-hosted AIS server: receivers ("nodes") feed it, it decodes and stores what they hear, and shows it on a live map. Runs anywhere Docker runs; nothing is tied to a hosting platform.
+
+**Step 1 (this version):** database, node ingest, RTL-SDR node agent, live map, node and settings pages, one administrator account.
+**Still to come:** tenants and fleets (step 2), zones with crossing events and an API for the Vessel Movement Log (step 3), aggregator feeds (step 4).
+
+```
+RTL-SDR node (Pi) --HTTPS, outbound only, per-node key--\
+                                                         >--> app (FastAPI) --> PostgreSQL
+Dedicated AIS receiver --raw NMEA over UDP 10110--------/        |
+                                                           live map (WebSocket)
+```
+
+Reception is pooled. A message heard by two nodes is stored once, and each node is still credited for hearing it, so the Nodes page shows what every receiver actually contributes (messages, share it was first to report, best range).
+
+## Server
+
+On an Ubuntu 24.04 VM:
+
+```bash
+sudo apt update && sudo apt install -y docker.io docker-compose-v2 git
+git clone https://github.com/gomeznz/ais_saas.git
+cd ais_saas
+sudo docker compose up -d --build
+```
+
+Open `http://<vm-address>:8000`. The first visit asks you to create the administrator account. Everything after that is done in the web pages:
+
+- **Live map**: vessels, base stations and aids to navigation; click one for details and its last 24 h track.
+- **Nodes**: add a node, get its key, see each node's status and contribution.
+- **Settings**: history retention, track point spacing, map starting view.
+
+To update later: `git pull && sudo docker compose up -d --build`. Database changes are applied automatically at start-up.
+
+### Reaching it from outside
+
+- **Web and RTL-SDR nodes** use port 8000 over HTTPS. Put a Cloudflare tunnel in front of it so no port is opened on the router. WebSockets must be allowed (they are by default).
+- **Dedicated receivers** send UDP to port 10110, which does need a port forward to the VM. A sender is only accepted once its source IP is registered as a node; packets from anyone else are counted and ignored, and the Nodes page lists them so a new receiver can be registered with one click.
+
+## RTL-SDR node (Raspberry Pi)
+
+1. On the platform's **Nodes** page, add a node of type "RTL-SDR node" and copy the key (shown once).
+2. On the Pi, with the dongle plugged in:
+
+   ```bash
+   sudo apt install -y git
+   git clone https://github.com/gomeznz/ais_saas.git
+   cd ais_saas/node
+   sudo ./install.sh
+   ```
+
+3. Open `http://<pi-address>:8080`, enter the server address and the key, and set gain and PPM if needed. Changes take effect immediately.
+
+The agent runs [AIS-catcher](https://github.com/jvde-github/AIS-catcher) for decoding and forwards the NMEA sentences in batches every few seconds. If the link drops it holds up to 50,000 sentences in memory and sends them, with their original receive times, when the link returns (a power cut loses that buffer). The setup page shows receiver state, message rate, link state and AIS-catcher's own log, which is the first place to look if the dongle isn't found.
+
+Notes:
+
+- The setup page is open to the local network until you set a page password on it.
+- RTL-SDR Blog V4 dongles need a recent RTL-SDR driver. If AIS-catcher's log shows the dongle but nothing is ever decoded, install the RTL-SDR Blog drivers and restart the `aisnode` service.
+- Service control: `sudo systemctl status aisnode`, `sudo journalctl -u aisnode -f`.
+
+## Dedicated receivers (UDP)
+
+Point the receiver's NMEA output at `<server-address>:10110` (UDP), then register its source IP on the Nodes page. Any device that emits standard `!AIVDM` sentences works, including AIS-catcher's own `-u` output.
+
+## Things to know
+
+- The database is not published outside Docker; its password in `docker-compose.yml` only matters inside that private network.
+- Map tiles come from OpenStreetMap's public tile server, which is fine for light use. A heavily used public deployment should switch to a tile provider or self-hosted tiles.
+- AIS is not a safety system here: RTL-SDR reception is weaker than a dedicated receiver, and coverage has gaps.
+
+## Development
+
+```bash
+cd server
+pip install -r requirements.txt pytest
+python -m pytest                      # parser and decoder tests, no database needed
+DATABASE_URL=postgresql://ais:ais@localhost:5432/ais uvicorn app.main:app --reload
+```
+
+Layout: `server/app` (API, ingest, migrations, web pages in `static/`), `node/` (Pi agent and installer).
+
+Node ingest API, for anything else that wants to feed the platform:
+
+```
+POST /api/ingest
+Authorization: Bearer <node key>
+{"status": {...optional...}, "msgs": [[<unix time>, "!AIVDM,1,1,,A,...*hh"], ...]}
+```

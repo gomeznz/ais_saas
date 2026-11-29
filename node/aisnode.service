@@ -1,0 +1,20 @@
+[Unit]
+Description=AIS node agent (RTL-SDR to AIS platform)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=aisnode
+Group=aisnode
+SupplementaryGroups=plugdev
+ExecStart=/usr/bin/python3 /opt/aisnode/aisnode.py
+Restart=always
+RestartSec=5
+StateDirectory=aisnode
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

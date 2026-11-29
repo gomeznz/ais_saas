@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nodes · AIS Platform</title><link rel="stylesheet" href="/static/app.css"></head>
+<body>
+<main class="page">
+  <h1>Nodes</h1>
+  <p class="sub">Every receiver that feeds the platform. RTL-SDR nodes connect out to this server with a key; dedicated receivers send raw NMEA over UDP to port <span id="udpport">10110</span>.</p>
+
+  <div id="keybox" class="msg good" hidden></div>
+  <div id="err" class="msg err" hidden></div>
+
+  <div class="card" style="padding:4px 8px">
+    <table>
+      <thead><tr><th>Node</th><th>Last heard</th><th class="num">Messages (24 h)</th><th class="num">First to report</th><th class="num">Best range (24 h)</th><th>Reported by node</th><th></th></tr></thead>
+      <tbody id="rows"><tr><td colspan="7" class="small">Loading…</td></tr></tbody>
+    </table>
+  </div>
+
+  <div id="unknown" hidden>
+    <h2>UDP senders not yet registered</h2>
+    <div class="card" style="padding:4px 8px"><table><tbody id="unknownrows"></tbody></table></div>
+  </div>
+
+  <h2 id="formtitle">Add a node</h2>
+  <form id="form" class="card">
+    <div class="grid">
+      <div><label for="n_name">Name</label><input id="n_name" required maxlength="80" placeholder="e.g. Bluff Hill"></div>
+      <div><label for="n_kind">Type</label>
+        <select id="n_kind"><option value="agent">RTL-SDR node (HTTPS, with key)</option><option value="udp">Dedicated receiver (UDP NMEA)</option></select></div>
+      <div id="srcwrap" hidden><label for="n_src">Sends from IP address</label><input id="n_src" placeholder="e.g. 203.0.113.20"></div>
+      <div><label for="n_lat">Antenna latitude (optional)</label><input id="n_lat" type="number" step="any" min="-90" max="90"></div>
+      <div><label for="n_lon">Antenna longitude (optional)</label><input id="n_lon" type="number" step="any" min="-180" max="180"></div>
+      <div><label for="n_enabled">Feed</label><select id="n_enabled"><option value="1">Accepted</option><option value="0">Disabled</option></select></div>
+    </div>
+    <p class="small">The antenna position is only used to work out each node's reception range.</p>
+    <p class="actions"><button class="primary" type="submit" id="save">Add node</button><button type="button" id="cancel" hidden>Cancel</button></p>
+  </form>
+</main>
+<script src="/static/common.js"></script>
+<script>
+let nodes = [], editing = null;
+const $ = id => document.getElementById(id);
+
+function showErr(e) { $('err').textContent = e.message || e; $('err').hidden = false; }
+
+function reported(n) {
+  const s = n.status || {};
+  if (n.kind === 'udp') return 'UDP from ' + esc(n.udp_source);
+  const bits = [];
+  if (s.receiver) bits.push(esc(s.receiver));
+  if (s.queued != null) bits.push(esc(s.queued) + ' queued');
+  if (s.cpu_temp != null) bits.push(esc(s.cpu_temp) + ' °C');
+  if (s.version) bits.push('v' + esc(s.version));
+  return bits.join(' · ') || '<span class="small">nothing yet</span>';
+}
+
+function render(data) {
+  nodes = data.nodes;
+  $('udpport').textContent = data.udp_port;
+  $('rows').innerHTML = nodes.length ? nodes.map(n => {
+    const age = n.last_seen == null ? null : data.now - n.last_seen;
+    const cls = !n.enabled ? '' : age == null ? '' : age < 150 ? 'ok' : age < 900 ? 'warn' : 'bad';
+    const pct = n.msgs_24h ? Math.round(100 * n.firsts_24h / n.msgs_24h) + '%' : '–';
+    return `<tr>
+      <td><span class="dot ${cls}"></span><b>${esc(n.name)}</b><div class="small">${n.kind === 'udp' ? 'Dedicated receiver' : 'RTL-SDR node'}${n.enabled ? '' : ' · disabled'}</div></td>
+      <td>${ago(age)}<div class="small">${esc(n.last_ip || '')}</div></td>
+      <td class="num">${n.msgs_24h.toLocaleString()}</td>
+      <td class="num">${pct}</td>
+      <td class="num">${n.range_24h > 0 ? n.range_24h.toFixed(1) + ' km' : '–'}</td>
+      <td>${reported(n)}</td>
+      <td><div class="actions">
+        <button data-act="edit" data-id="${n.id}">Edit</button>
+        ${n.kind === 'agent' ? `<button data-act="key" data-id="${n.id}">New key</button>` : ''}
+        <button class="danger" data-act="del" data-id="${n.id}">Delete</button></div></td></tr>`;
+  }).join('') : '<tr><td colspan="7" class="small">No nodes yet. Add one below.</td></tr>';
+  $('unknown').hidden = !data.unknown_udp.length;
+  $('unknownrows').innerHTML = data.unknown_udp.map(u =>
+    `<tr><td><b>${esc(u.ip)}</b></td><td>${ago(data.now - u.last)}</td><td class="num">${u.datagrams} packets ignored</td>
+     <td><button data-act="adopt" data-ip="${esc(u.ip)}">Register this receiver</button></td></tr>`).join('');
+}
+
+async function load() { try { render(await api('/api/nodes')); } catch (e) { showErr(e); } }
+
+function showKey(name, key) {
+  $('keybox').innerHTML = `<b>Key for ${esc(name)}</b>. Paste it into the node's setup page now; it is not shown again.
+    <code class="key" id="thekey">${esc(key)}</code><button id="copykey">Copy key</button>`;
+  $('keybox').hidden = false;
+  $('copykey').onclick = async () => { try { await navigator.clipboard.writeText(key); $('copykey').textContent = 'Copied'; } catch (e) {} };
+  $('keybox').scrollIntoView({behavior: 'smooth', block: 'center'});
+}
+
+function resetForm() {
+  editing = null; $('form').reset(); $('n_kind').disabled = false; $('srcwrap').hidden = true;
+  $('formtitle').textContent = 'Add a node'; $('save').textContent = 'Add node'; $('cancel').hidden = true;
+}
+
+$('n_kind').onchange = () => { $('srcwrap').hidden = $('n_kind').value !== 'udp'; };
+$('cancel').onclick = resetForm;
+
+$('form').onsubmit = async e => {
+  e.preventDefault(); $('err').hidden = true;
+  const num = id => $(id).value === '' ? null : Number($(id).value);
+  const body = {name: $('n_name').value, kind: $('n_kind').value, udp_source: $('n_src').value || null,
+                lat: num('n_lat'), lon: num('n_lon'), enabled: $('n_enabled').value === '1'};
+  try {
+    if (editing) { await api('/api/nodes/' + editing, 'PUT', body); }
+    else { const r = await api('/api/nodes', 'POST', body); if (r.key) showKey(body.name, r.key); }
+    resetForm(); load();
+  } catch (ex) { showErr(ex); }
+};
+
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button[data-act]'); if (!b) return;
+  $('err').hidden = true;
+  const n = nodes.find(x => x.id == b.dataset.id);
+  try {
+    if (b.dataset.act === 'edit') {
+      editing = n.id; $('n_name').value = n.name; $('n_kind').value = n.kind; $('n_kind').disabled = true;
+      $('n_src').value = n.udp_source || ''; $('srcwrap').hidden = n.kind !== 'udp';
+      $('n_lat').value = n.lat ?? ''; $('n_lon').value = n.lon ?? ''; $('n_enabled').value = n.enabled ? '1' : '0';
+      $('formtitle').textContent = 'Edit ' + n.name; $('save').textContent = 'Save changes'; $('cancel').hidden = false;
+      $('form').scrollIntoView({behavior: 'smooth'});
+    } else if (b.dataset.act === 'key') {
+      if (!confirm(`Issue a new key for ${n.name}? The node stops feeding until the new key is entered on it.`)) return;
+      showKey(n.name, (await api(`/api/nodes/${n.id}/key`, 'POST')).key);
+    } else if (b.dataset.act === 'del') {
+      if (!confirm(`Delete ${n.name}? Vessel data it supplied is kept.`)) return;
+      await api('/api/nodes/' + n.id, 'DELETE'); load();
+    } else if (b.dataset.act === 'adopt') {
+      resetForm(); $('n_kind').value = 'udp'; $('srcwrap').hidden = false; $('n_src').value = b.dataset.ip;
+      $('form').scrollIntoView({behavior: 'smooth'}); $('n_name').focus();
+    }
+  } catch (ex) { showErr(ex); }
+});
+
+(async () => { if (!await startPage('/nodes')) return; load(); setInterval(() => { if (!editing) load(); }, 10000); })();
+</script>
+</body></html>

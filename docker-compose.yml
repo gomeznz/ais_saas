@@ -1,0 +1,33 @@
+# AIS platform. Start with:  docker compose up -d --build
+# Everything else (admin account, nodes, keys, settings) is set up in the web pages.
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ais
+      POSTGRES_PASSWORD: ais
+      POSTGRES_DB: ais
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ais -d ais"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # Not published: the database is only reachable from the app container.
+
+  app:
+    build: ./server
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://ais:ais@db:5432/ais
+    ports:
+      - "8000:8000"        # web, API and node ingest (put the Cloudflare tunnel in front of this)
+      - "10110:10110/udp"  # raw NMEA from dedicated AIS receivers
+
+volumes:
+  dbdata:
