@@ -15,7 +15,8 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
-    # Not published: the database is only reachable from the app container.
+    ports:
+      - "127.0.0.1:5433:5432"   # this machine only, for the app below
 
   app:
     build: ./server
@@ -23,11 +24,11 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # Host networking lets the Settings page choose which of this machine's
+    # addresses and ports the platform listens on (web, node ingest and UDP NMEA).
+    network_mode: host
     environment:
-      DATABASE_URL: postgresql://ais:ais@db:5432/ais
-    ports:
-      - "8000:8000"        # web, API and node ingest (put the Cloudflare tunnel in front of this)
-      - "10110:10110/udp"  # raw NMEA from dedicated AIS receivers
+      DATABASE_URL: postgresql://ais:ais@127.0.0.1:5433/ais
 
 volumes:
   dbdata:

@@ -3,8 +3,11 @@ import asyncio
 import ipaddress
 import json
 import logging
+import os
 import pathlib
 import re
+import signal
+import socket
 import time
 from contextlib import asynccontextmanager
 
@@ -20,7 +23,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("ais")
 
 STATIC = pathlib.Path(__file__).parent / "static"
-UDP_PORT = 10110
+UDP_DEFAULT = ("0.0.0.0", 10110)
 MAX_BATCH = 5000
 
 
@@ -83,9 +86,45 @@ class UdpFeed(asyncio.DatagramProtocol):
                     log.exception("UDP batch from node %s failed", node_id)
 
 
+class UdpListener:
+    """Owns the UDP socket so its address and port can be changed while running."""
+
+    def __init__(self, feed: UdpFeed):
+        self.feed = feed
+        self.transport = None
+        self.bound: tuple[str, int] | None = None
+        self.error = ""
+
+    async def bind(self, host: str, port: int) -> None:
+        """Move the listener. Raises OSError (and keeps the old socket) if the new address can't be used."""
+        if self.transport is not None and self.bound == (host, port):
+            return
+        loop = asyncio.get_running_loop()
+        old, old_bound = self.transport, self.bound
+        if old is not None and old_bound and old_bound[1] == port:
+            old.close()                 # same port on another address: the old socket must go first
+            await asyncio.sleep(0)
+            old = None
+        try:
+            transport, _ = await loop.create_datagram_endpoint(lambda: self.feed, local_addr=(host, port))
+        except OSError:
+            if old is None and old_bound:      # put the previous listener back
+                self.transport, _ = await loop.create_datagram_endpoint(lambda: self.feed, local_addr=old_bound)
+            raise
+        if old is not None:
+            old.close()
+        self.transport, self.bound, self.error = transport, (host, port), ""
+        log.info("UDP NMEA listening on %s port %s", host, port)
+
+    def close(self) -> None:
+        if self.transport is not None:
+            self.transport.close()
+
+
 hub = Hub()
 ingestor = Ingestor(hub)
 udp = UdpFeed(ingestor)
+udp_listener = UdpListener(udp)
 throttle = security.LoginThrottle()
 
 
@@ -103,21 +142,30 @@ async def lifespan(app: FastAPI):
     await db.connect()
     await ingestor.reload()
     await udp.reload()
-    loop = asyncio.get_running_loop()
-    transport, _ = await loop.create_datagram_endpoint(lambda: udp, local_addr=("0.0.0.0", UDP_PORT))
+    s = await db.get_settings()
+    try:
+        await udp_listener.bind(s["udp_host"], int(s["udp_port"]))
+    except (OSError, ValueError) as e:
+        # Keep the platform up; the Settings page shows what went wrong.
+        udp_listener.error = f"Could not listen on {s['udp_host']} port {s['udp_port']}: {e}"
+        log.error(udp_listener.error)
+        try:
+            await udp_listener.bind(*UDP_DEFAULT)
+        except OSError as e2:
+            log.error("UDP listener is off: %s", e2)
     tasks = [
         asyncio.create_task(udp.flush_forever()),
         asyncio.create_task(_every(60, ingestor.housekeeping, "housekeeping")),
         asyncio.create_task(_every(30, udp.reload, "udp reload")),
         asyncio.create_task(_every(3600, ingestor.purge, "purge")),
     ]
-    log.info("AIS platform up; UDP NMEA on port %s", UDP_PORT)
+    log.info("AIS platform up")
     try:
         yield
     finally:
         for t in tasks:
             t.cancel()
-        transport.close()
+        udp_listener.close()
         try:
             await ingestor.housekeeping()      # flush node statistics
         except Exception:
@@ -398,7 +446,7 @@ async def list_nodes(user=Depends(security.require_user)):
     else:
         nodes, unknown, owners = await _node_rows("WHERE n.owner_id = $1", user["id"]), [], []
     return {"nodes": nodes, "unknown_udp": unknown, "owners": owners, "is_admin": user["is_admin"],
-            "me": user["id"], "udp_port": UDP_PORT, "now": time.time()}
+            "me": user["id"], "udp_port": udp_listener.bound[1] if udp_listener.bound else UDP_DEFAULT[1], "now": time.time()}
 
 
 @app.get("/api/nodes/map")
@@ -665,6 +713,97 @@ async def dashboard(user=Depends(security.require_user)):
                    "last_seen": float(n["last_seen"]) if n["last_seen"] is not None else None} for n in nodes],
         "recent": [_row(r) for r in recent],
     }
+
+
+# ---- listeners --------------------------------------------------------------
+
+def _why(e: OSError) -> str:
+    import errno
+    return {errno.EADDRINUSE: "that port is already in use by another program",
+            errno.EACCES: "this server is not allowed to use that port",
+            errno.EADDRNOTAVAIL: "that address is not available on this server"}.get(
+        e.errno, "that port is already in use by another program, or this server may not use it")
+
+
+def host_addresses() -> list[dict]:
+    """Addresses this machine has, for the Listeners drop-downs."""
+    out = [{"ip": "0.0.0.0", "label": "All addresses"}]
+    try:
+        import psutil
+        for name, addrs in sorted(psutil.net_if_addrs().items()):
+            for a in addrs:
+                if a.family == socket.AF_INET:
+                    out.append({"ip": a.address, "label": f"{a.address} ({name})"})
+    except Exception:
+        log.exception("Could not list network addresses")
+    return out
+
+
+def web_listening() -> tuple[str, int]:
+    host, _, port = os.environ.get("AIS_WEB_LISTEN", "0.0.0.0|8000").partition("|")
+    return host, int(port)
+
+
+class ListenersIn(BaseModel):
+    web_host: str
+    web_port: int = Field(ge=1, le=65535)
+    udp_host: str
+    udp_port: int = Field(ge=1, le=65535)
+
+
+def _listen_ip(value: str, what: str) -> str:
+    try:
+        ip = str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        raise HTTPException(400, f"{what}: that is not an IP address")
+    if ip not in {a["ip"] for a in host_addresses()}:
+        raise HTTPException(400, f"{what}: {ip} is not an address on this server")
+    return ip
+
+
+@app.get("/api/listeners")
+async def get_listeners(user=Depends(security.require_admin)):
+    s = await db.get_settings()
+    web = web_listening()
+    return {
+        "web_host": s["web_host"], "web_port": int(s["web_port"]),
+        "udp_host": s["udp_host"], "udp_port": int(s["udp_port"]),
+        "addresses": host_addresses(),
+        "web_now": {"host": web[0], "port": web[1]},
+        "udp_now": {"host": udp_listener.bound[0], "port": udp_listener.bound[1]} if udp_listener.bound else None,
+        "web_fallback": os.environ.get("AIS_WEB_FALLBACK", ""),
+        "udp_error": udp_listener.error,
+        "managed": "AIS_WEB_LISTEN" in os.environ,     # started through app.run, so a restart applies changes
+    }
+
+
+@app.put("/api/listeners")
+async def put_listeners(body: ListenersIn, user=Depends(security.require_admin)):
+    web_host, udp_host = _listen_ip(body.web_host, "Web address"), _listen_ip(body.udp_host, "UDP address")
+    # UDP moves straight away; if the new address can't be opened the old one stays.
+    try:
+        await udp_listener.bind(udp_host, body.udp_port)
+    except OSError as e:
+        raise HTTPException(400, f"Can't listen for UDP on {udp_host} port {body.udp_port}: {_why(e)}")
+    await db.put_settings({"udp_host": udp_host, "udp_port": str(body.udp_port)})
+
+    web_changed = (web_host, body.web_port) != web_listening()
+    if web_changed:
+        if body.web_port != web_listening()[1]:        # a different port can be tested before committing to it
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    sock.bind((web_host, body.web_port))
+            except OSError as e:
+                raise HTTPException(400, f"Can't use web port {body.web_port} on {web_host}: {_why(e)}")
+        if "AIS_WEB_LISTEN" in os.environ:
+            # Stop cleanly a moment after replying; Docker (or systemd) starts us again on the new address.
+            asyncio.get_running_loop().call_later(1.0, os.kill, os.getpid(), signal.SIGTERM)
+    await db.put_settings({"web_host": web_host, "web_port": str(body.web_port)})
+    if not web_changed:
+        os.environ.pop("AIS_WEB_FALLBACK", None)       # saved setting now matches what is in use
+    return {"ok": True, "web_changed": web_changed,
+            "restarting": web_changed and "AIS_WEB_LISTEN" in os.environ}
 
 
 # ---- settings ---------------------------------------------------------------

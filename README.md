@@ -47,6 +47,15 @@ Any XYZ tile service works in either box. The address includes your key and is s
 
 To update later: `git pull && sudo docker compose up -d --build`. Database changes are applied automatically at start-up.
 
+### Listening address and ports
+
+Settings has a **Listeners** section where you choose which of the server's IP addresses and which port each service listens on:
+
+- **Web pages and RTL-SDR nodes** (TCP, default all addresses, port 8000). Saving a change restarts the platform, which takes a few seconds, and it comes back on the new address.
+- **Dedicated receivers** (UDP NMEA, default all addresses, port 10110, the registered port for NMEA 0183 over IP). A change takes effect immediately.
+
+If a saved address can't be used at start-up (for instance the server's IP changed), the platform comes up on all addresses, port 8000, and the Listeners section says why, so you are never locked out. The app container uses host networking to make this possible, so the ports are opened directly on the VM.
+
 ### Reaching it from outside
 
 - **Web and RTL-SDR nodes** use port 8000 over HTTPS. Put a Cloudflare tunnel in front of it so no port is opened on the router. WebSockets must be allowed (they are by default).
@@ -80,7 +89,7 @@ Point the receiver's NMEA output at `<server-address>:10110` (UDP), then registe
 
 ## Things to know
 
-- The database is not published outside Docker; its password in `docker-compose.yml` only matters inside that private network.
+- The database listens only on the VM's own loopback address (127.0.0.1:5433), so it is not reachable from the network.
 - Street map tiles come from OpenStreetMap's public tile server, which is fine for light use. A heavily used public deployment should switch to a tile provider or self-hosted tiles.
 - AIS is not a safety system here: RTL-SDR reception is weaker than a dedicated receiver, and coverage has gaps.
 
@@ -90,7 +99,7 @@ Point the receiver's NMEA output at `<server-address>:10110` (UDP), then registe
 cd server
 pip install -r requirements.txt pytest
 python -m pytest                      # parser and decoder tests, no database needed
-DATABASE_URL=postgresql://ais:ais@localhost:5432/ais uvicorn app.main:app --reload
+DATABASE_URL=postgresql://ais:ais@localhost:5433/ais python -m app.run
 ```
 
 Layout: `server/app` (API, ingest, migrations, web pages in `static/`), `node/` (Pi agent and installer).

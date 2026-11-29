@@ -30,6 +30,27 @@
     <div id="note" class="msg" hidden></div>
     <p><button class="primary" type="submit">Save settings</button></p>
   </form>
+  <form id="lf" class="card" style="margin-top:16px">
+    <h2 style="margin-top:0">Listeners</h2>
+    <p class="small">Which of this server's addresses and ports the platform listens on. "All addresses" accepts connections on every network interface.</p>
+    <div id="lwarn" class="msg err" hidden></div>
+    <h2>Web pages and RTL-SDR nodes (TCP)</h2>
+    <div class="grid">
+      <div><label for="web_host">Listen on address</label><select id="web_host"></select></div>
+      <div><label for="web_port">Port</label><input id="web_port" type="number" min="1" max="65535" required></div>
+    </div>
+    <p class="small" id="webnow"></p>
+    <p class="small">Changing this restarts the platform (a few seconds) and moves these pages to the new address. If a Cloudflare tunnel or port forward points here, change it to match. RTL-SDR nodes need the new server address on their setup page if they connect to this port directly.</p>
+    <h2>Dedicated receivers (UDP NMEA)</h2>
+    <div class="grid">
+      <div><label for="udp_host">Listen on address</label><select id="udp_host"></select></div>
+      <div><label for="udp_port">Port</label><input id="udp_port" type="number" min="1" max="65535" required></div>
+    </div>
+    <p class="small" id="udpnow"></p>
+    <p class="small">Takes effect immediately, with no restart. 10110 is the registered port for NMEA 0183 over IP.</p>
+    <div id="lnote" class="msg" hidden></div>
+    <p><button class="primary" type="submit">Save listeners</button></p>
+  </form>
 </main>
 <script src="/static/common.js"></script>
 <script>
@@ -40,6 +61,45 @@
   const s = await api('/api/settings');
   text.forEach(k => document.getElementById(k).value = s[k]);
   keys.forEach(k => document.getElementById(k).value = s[k]);
+  // ---- listeners ----
+  const $ = id => document.getElementById(id);
+  async function loadListeners() {
+    const l = await api('/api/listeners');
+    for (const id of ['web_host', 'udp_host']) {
+      const opts = l.addresses.slice();
+      if (!opts.some(a => a.ip === l[id])) opts.push({ip: l[id], label: l[id] + ' (not on this server now)'});
+      $(id).innerHTML = opts.map(a => `<option value="${esc(a.ip)}">${esc(a.label)}</option>`).join('');
+      $(id).value = l[id];
+    }
+    $('web_port').value = l.web_port; $('udp_port').value = l.udp_port;
+    const where = n => (n.host === '0.0.0.0' ? 'all addresses' : n.host) + ', port ' + n.port;
+    $('webnow').textContent = 'Listening now on ' + where(l.web_now) + '.' + (l.managed ? '' : ' (Started by hand, so a change here is saved but only applies the next time it is started with "python -m app.run".)');
+    $('udpnow').textContent = l.udp_now ? 'Listening now on ' + where(l.udp_now) + '.' : 'Not listening.';
+    const warn = [];
+    if (l.web_fallback) warn.push('The saved web address (' + l.web_fallback + ') could not be used at start-up, so the platform is on all addresses, port 8000.');
+    if (l.udp_error) warn.push(l.udp_error + '. Using the default until this is corrected.');
+    $('lwarn').textContent = warn.join(' '); $('lwarn').hidden = !warn.length;
+  }
+  await loadListeners();
+  $('lf').onsubmit = async e => {
+    e.preventDefault(); const n = $('lnote');
+    const body = {web_host: $('web_host').value, web_port: Number($('web_port').value), udp_host: $('udp_host').value, udp_port: Number($('udp_port').value)};
+    try {
+      const r = await api('/api/listeners', 'PUT', body);
+      n.className = 'msg good';
+      if (r.restarting) {
+        const host = body.web_host === '0.0.0.0' ? location.hostname : body.web_host;
+        const url = location.protocol + '//' + host + ':' + body.web_port + '/settings';
+        n.innerHTML = 'Saved. The platform is restarting on the new address. This page moves to <a href="' + esc(url) + '">' + esc(url) + '</a> in a few seconds. If you reach the platform through a tunnel or proxy, update it and use your usual address.';
+        setTimeout(() => { location.href = url; }, 8000);
+      } else {
+        n.textContent = r.web_changed ? 'Saved. The web address applies the next time the platform is started.' : 'Saved. The UDP listener is on its new address now.';
+        await loadListeners();
+      }
+    } catch (ex) { n.className = 'msg err'; n.textContent = ex.message; }
+    n.hidden = false;
+  };
+
   f.onsubmit = async e => {
     e.preventDefault();
     const body = {}; keys.forEach(k => body[k] = Number(document.getElementById(k).value));
