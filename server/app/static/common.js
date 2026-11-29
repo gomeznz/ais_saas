@@ -29,7 +29,8 @@ async function startPage(active, adminOnly = false) {
   const bar = document.createElement('header');
   bar.className = 'bar';
   const links = [['/', 'Dashboard'], ['/map', 'Live map']];
-  if (st.is_admin) links.push(['/nodes', 'Nodes'], ['/users', 'Users'], ['/settings', 'Settings']);
+  links.push(['/nodes', st.is_admin ? 'Receivers' : 'My receivers']);
+  if (st.is_admin) links.push(['/users', 'Users'], ['/settings', 'Settings']);
   bar.innerHTML = `<a class="brand" href="/">${LOGO}<span>AIS Platform</span></a><nav>` +
     links.map(([h, t]) => `<a href="${h}" class="${h === active ? 'on' : ''}">${t}</a>`).join('') +
     `</nav><a class="who ${active === '/account' ? 'on' : ''}" href="/account" title="Your account">${esc(st.user)}</a><button id="signout">Sign out</button>`;

@@ -143,7 +143,7 @@ def _page(name: str):
 
 for route, page in (("/", "dashboard.html"), ("/map", "map.html"), ("/login", "login.html"),
                     ("/setup", "login.html"), ("/nodes", "nodes.html"), ("/settings", "settings.html"),
-                    ("/users", "users.html"), ("/account", "account.html")):
+                    ("/users", "users.html"), ("/account", "account.html"), ("/p/{slug}", "public.html")):
     app.add_api_route(route, _page(page), include_in_schema=False)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
@@ -188,8 +188,9 @@ async def setup(body: Credentials, request: Request):
             if await con.fetchval("SELECT count(*) FROM users"):
                 raise HTTPException(409, "Setup has already been done")
             user_id = await con.fetchval(
-                "INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id",
-                body.username.strip().lower(), security.hash_password(body.password))
+                "INSERT INTO users (username, password_hash, public_slug) VALUES ($1, $2, $3) RETURNING id",
+                body.username.strip().lower(), security.hash_password(body.password),
+                re.sub(r"[^a-z0-9]+", "-", body.username.strip().lower()).strip("-") or "owner")
     return _session_response(request, await security.create_session(user_id))
 
 
@@ -298,6 +299,11 @@ async def track(mmsi: int, hours: float = 24, user=Depends(security.require_user
 
 
 # ---- nodes ------------------------------------------------------------------
+# Administrators see and manage every node. Any other user is an owner: they see
+# and manage only the nodes that belong to them.
+
+ONLINE_S = 150      # a node heard from within this many seconds shows a green LED
+
 
 class NodeIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
@@ -306,10 +312,15 @@ class NodeIn(BaseModel):
     lat: float | None = Field(default=None, ge=-90, le=90)
     lon: float | None = Field(default=None, ge=-180, le=180)
     enabled: bool = True
+    owner_id: int | None = None       # administrators only; ignored for owners
 
 
 def _clean_node(body: NodeIn) -> NodeIn:
     body.name = body.name.strip()
+    if not body.name:
+        raise HTTPException(400, "The node needs a name")
+    if (body.lat is None) != (body.lon is None):
+        raise HTTPException(400, "Give both latitude and longitude, or neither")
     if body.kind == "udp":
         try:
             body.udp_source = str(ipaddress.ip_address((body.udp_source or "").strip()))
@@ -325,88 +336,193 @@ async def _nodes_changed():
     await udp.reload()
 
 
-@app.get("/api/nodes")
-async def list_nodes(user=Depends(security.require_admin)):
-    rows = await db.pool.fetch("""
+async def _node_rows(where: str = "", *args):
+    """Nodes with their last-24-hour statistics, including what hasn't been flushed yet."""
+    rows = await db.pool.fetch(f"""
         SELECT n.id, n.name, n.kind, n.udp_source, n.enabled, n.lat, n.lon, n.last_ip, n.msg_total, n.status,
+               n.owner_id, u.username AS owner_username, COALESCE(u.display_name, u.username) AS owner_name,
                extract(epoch FROM n.last_seen) AS last_seen,
                COALESCE(s.msgs, 0) AS msgs_24h, COALESCE(s.firsts, 0) AS firsts_24h,
                COALESCE(s.max_range_km, 0) AS range_24h
         FROM nodes n
+        LEFT JOIN users u ON u.id = n.owner_id
         LEFT JOIN (SELECT node_id, sum(msgs) AS msgs, sum(firsts) AS firsts, max(max_range_km) AS max_range_km
                    FROM node_stats WHERE hour > now() - interval '24 hours' GROUP BY node_id) s
                ON s.node_id = n.id
-        ORDER BY n.name""")
-    out = []
+        {where} ORDER BY n.name""", *args)
+    now, out = time.time(), []
     for r in rows:
         d = dict(r)
         d["last_seen"] = float(d["last_seen"]) if d["last_seen"] is not None else None
         d["status"] = json.loads(d["status"]) if isinstance(d["status"], str) else d["status"]
         d["msgs_24h"], d["firsts_24h"] = int(d["msgs_24h"]), int(d["firsts_24h"])
-        # Add what has been counted since the last one-minute flush.
         for (node_id, _hour), (msgs, firsts, rng) in ingestor.stats.items():
             if node_id == d["id"]:
                 d["msgs_24h"] += msgs
                 d["firsts_24h"] += firsts
                 d["range_24h"] = max(d["range_24h"], rng)
+        d["online"] = bool(d["enabled"] and d["last_seen"] is not None and now - d["last_seen"] < ONLINE_S)
         out.append(d)
-    unknown = [{"ip": ip, "last": u[1], "datagrams": u[2]} for ip, u in udp.unknown.items()]
-    return {"nodes": out, "unknown_udp": unknown, "udp_port": UDP_PORT, "now": time.time()}
+    return out
+
+
+async def _own_node(node_id: int, user):
+    """Fetch a node the signed-in user may manage, or refuse."""
+    node = await db.pool.fetchrow("SELECT id, kind, owner_id FROM nodes WHERE id = $1", node_id)
+    if not node or (not user["is_admin"] and node["owner_id"] != user["id"]):
+        raise HTTPException(404, "No such node")
+    return node
+
+
+async def _owner_for(body: NodeIn, user, current=None):
+    if not user["is_admin"]:
+        return user["id"] if current is None else current
+    if body.owner_id is not None and not await db.pool.fetchval("SELECT 1 FROM users WHERE id = $1", body.owner_id):
+        raise HTTPException(400, "That owner does not exist")
+    return body.owner_id
+
+
+def _node_conflict(e: Exception):
+    if "nodes_udp_source_key" in str(e):
+        raise HTTPException(409, "Another node already uses that source IP")
+    raise e
+
+
+@app.get("/api/nodes")
+async def list_nodes(user=Depends(security.require_user)):
+    if user["is_admin"]:
+        nodes = await _node_rows()
+        unknown = [{"ip": ip, "last": u[1], "datagrams": u[2]} for ip, u in udp.unknown.items()]
+        owners = [dict(r) for r in await db.pool.fetch(
+            "SELECT id, username, COALESCE(display_name, username) AS name FROM users ORDER BY username")]
+    else:
+        nodes, unknown, owners = await _node_rows("WHERE n.owner_id = $1", user["id"]), [], []
+    return {"nodes": nodes, "unknown_udp": unknown, "owners": owners, "is_admin": user["is_admin"],
+            "me": user["id"], "udp_port": UDP_PORT, "now": time.time()}
+
+
+@app.get("/api/nodes/map")
+async def nodes_map(user=Depends(security.require_user)):
+    """Every node with a location, for the LEDs on the live map."""
+    keep = ("id", "name", "kind", "lat", "lon", "online", "enabled", "last_seen", "msg_total",
+            "msgs_24h", "firsts_24h", "range_24h", "owner_name")
+    nodes = await _node_rows("WHERE n.lat IS NOT NULL AND n.lon IS NOT NULL")
+    return {"nodes": [{k: n[k] for k in keep} for n in nodes], "now": time.time()}
 
 
 @app.post("/api/nodes")
-async def create_node(body: NodeIn, user=Depends(security.require_admin)):
+async def create_node(body: NodeIn, user=Depends(security.require_user)):
     body = _clean_node(body)
+    owner = await _owner_for(body, user)
     key = security.new_node_key() if body.kind == "agent" else None
     try:
         node_id = await db.pool.fetchval(
-            "INSERT INTO nodes (name, kind, key_hash, udp_source, lat, lon, enabled) "
-            "VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+            "INSERT INTO nodes (name, kind, key_hash, udp_source, lat, lon, enabled, owner_id) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
             body.name, body.kind, security.sha256(key) if key else None, body.udp_source,
-            body.lat, body.lon, body.enabled)
+            body.lat, body.lon, body.enabled, owner)
     except Exception as e:
-        if "nodes_udp_source_key" in str(e):
-            raise HTTPException(409, "Another node already uses that source IP")
-        raise
+        _node_conflict(e)
     await _nodes_changed()
     return {"id": node_id, "key": key}     # the key is shown once and never stored in the clear
 
 
 @app.put("/api/nodes/{node_id}")
-async def update_node(node_id: int, body: NodeIn, user=Depends(security.require_admin)):
+async def update_node(node_id: int, body: NodeIn, user=Depends(security.require_user)):
     body = _clean_node(body)
-    current = await db.pool.fetchrow("SELECT kind FROM nodes WHERE id = $1", node_id)
-    if not current:
-        raise HTTPException(404, "No such node")
+    current = await _own_node(node_id, user)
+    owner = await _owner_for(body, user, current["owner_id"])
+    # Changing the type changes how the node connects: an RTL-SDR node needs a
+    # fresh key, a dedicated receiver is matched on its source IP and has no key.
+    key = None
     if current["kind"] != body.kind:
-        raise HTTPException(400, "A node's type can't be changed; delete it and add a new one")
+        key = security.new_node_key() if body.kind == "agent" else None
+        key_sql, key_args = ", key_hash = $9", [security.sha256(key) if key else None]
+    else:
+        key_sql, key_args = "", []
     try:
         await db.pool.execute(
-            "UPDATE nodes SET name = $2, udp_source = $3, lat = $4, lon = $5, enabled = $6 WHERE id = $1",
-            node_id, body.name, body.udp_source, body.lat, body.lon, body.enabled)
+            "UPDATE nodes SET name = $2, kind = $3, udp_source = $4, lat = $5, lon = $6, enabled = $7, "
+            f"owner_id = $8{key_sql} WHERE id = $1",
+            node_id, body.name, body.kind, body.udp_source, body.lat, body.lon, body.enabled, owner, *key_args)
     except Exception as e:
-        if "nodes_udp_source_key" in str(e):
-            raise HTTPException(409, "Another node already uses that source IP")
-        raise
+        _node_conflict(e)
     await _nodes_changed()
-    return {"ok": True}
+    return {"ok": True, "key": key}
 
 
 @app.post("/api/nodes/{node_id}/key")
-async def rotate_key(node_id: int, user=Depends(security.require_admin)):
+async def rotate_key(node_id: int, user=Depends(security.require_user)):
+    node = await _own_node(node_id, user)
+    if node["kind"] != "agent":
+        raise HTTPException(400, "Only RTL-SDR nodes use a key")
     key = security.new_node_key()
-    done = await db.pool.execute(
-        "UPDATE nodes SET key_hash = $2 WHERE id = $1 AND kind = 'agent'", node_id, security.sha256(key))
-    if done.endswith(" 0"):
-        raise HTTPException(404, "No such agent node")
+    await db.pool.execute("UPDATE nodes SET key_hash = $2 WHERE id = $1", node_id, security.sha256(key))
     return {"key": key}
 
 
 @app.delete("/api/nodes/{node_id}")
-async def delete_node(node_id: int, user=Depends(security.require_admin)):
+async def delete_node(node_id: int, user=Depends(security.require_user)):
+    await _own_node(node_id, user)
     await db.pool.execute("DELETE FROM nodes WHERE id = $1", node_id)
     await _nodes_changed()
     return {"ok": True}
+
+
+# ---- account and public page ------------------------------------------------
+
+EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _clean_email(value: str | None) -> str | None:
+    v = (value or "").strip()
+    if not v:
+        return None
+    if len(v) > 200 or not EMAIL.match(v):
+        raise HTTPException(400, "That doesn't look like an email address")
+    return v
+
+
+class AccountIn(BaseModel):
+    email: str | None = None
+    display_name: str | None = Field(default=None, max_length=80)
+    public_enabled: bool = True
+
+
+@app.get("/api/account")
+async def get_account(user=Depends(security.require_user)):
+    row = await db.pool.fetchrow(
+        "SELECT username, email, display_name, public_slug, public_enabled, is_admin FROM users WHERE id = $1",
+        user["id"])
+    return dict(row)
+
+
+@app.put("/api/account")
+async def put_account(body: AccountIn, user=Depends(security.require_user)):
+    await db.pool.execute(
+        "UPDATE users SET email = $2, display_name = $3, public_enabled = $4 WHERE id = $1",
+        user["id"], _clean_email(body.email), (body.display_name or "").strip() or None, body.public_enabled)
+    return {"ok": True}
+
+
+@app.get("/api/public/{slug}")
+async def public_page(slug: str):
+    """No sign-in. Shows an owner's receivers and packet counts, never addresses or positions."""
+    owner = await db.pool.fetchrow(
+        "SELECT id, COALESCE(display_name, username) AS name FROM users "
+        "WHERE public_slug = $1 AND public_enabled", slug.lower())
+    if not owner:
+        raise HTTPException(404, "No such page")
+    nodes = await _node_rows("WHERE n.owner_id = $1", owner["id"])
+    network = await db.pool.fetchrow(
+        "SELECT COALESCE(sum(msg_total), 0) AS total, count(*) AS nodes FROM nodes")
+    return {
+        "owner": owner["name"], "now": time.time(),
+        "receivers": [{"name": n["name"], "kind": n["kind"], "online": n["online"], "last_seen": n["last_seen"],
+                       "packets_total": n["msg_total"], "packets_24h": n["msgs_24h"],
+                       "first_24h": n["firsts_24h"]} for n in nodes],
+        "network": {"packets_total": int(network["total"]), "nodes": network["nodes"]},
+    }
 
 
 # ---- users ------------------------------------------------------------------
@@ -415,11 +531,15 @@ class UserIn(BaseModel):
     username: str = Field(min_length=2, max_length=64, pattern=r"^[A-Za-z0-9._@-]+$")
     password: str = Field(min_length=10, max_length=256)
     is_admin: bool = False
+    email: str | None = None
+    display_name: str | None = Field(default=None, max_length=80)
 
 
 class UserEdit(BaseModel):
     is_admin: bool
     password: str | None = Field(default=None, min_length=10, max_length=256)
+    email: str | None = None
+    display_name: str | None = Field(default=None, max_length=80)
 
 
 class PasswordChange(BaseModel):
@@ -430,8 +550,9 @@ class PasswordChange(BaseModel):
 @app.get("/api/users")
 async def list_users(user=Depends(security.require_admin)):
     rows = await db.pool.fetch("""
-        SELECT u.id, u.username, u.is_admin, extract(epoch FROM u.created_at) AS created_at,
-               extract(epoch FROM u.last_login) AS last_login
+        SELECT u.id, u.username, u.is_admin, u.email, u.display_name, u.public_slug, u.public_enabled,
+               extract(epoch FROM u.created_at) AS created_at, extract(epoch FROM u.last_login) AS last_login,
+               (SELECT count(*) FROM nodes n WHERE n.owner_id = u.id) AS receivers
         FROM users u ORDER BY u.username""")
     return {"users": [{**dict(r), "created_at": float(r["created_at"]),
                        "last_login": float(r["last_login"]) if r["last_login"] is not None else None}
@@ -444,9 +565,14 @@ async def create_user(body: UserIn, user=Depends(security.require_admin)):
     name = body.username.strip().lower()
     if await db.pool.fetchval("SELECT 1 FROM users WHERE lower(username) = $1", name):
         raise HTTPException(409, "That username is already taken")
+    slug = re.sub(r"[^a-z0-9]+", "-", name).strip("-") or "owner"
+    if await db.pool.fetchval("SELECT 1 FROM users WHERE public_slug = $1", slug):
+        slug += "-" + security.secrets.token_hex(2)
     user_id = await db.pool.fetchval(
-        "INSERT INTO users (username, password_hash, is_admin) VALUES ($1, $2, $3) RETURNING id",
-        name, security.hash_password(body.password), body.is_admin)
+        "INSERT INTO users (username, password_hash, is_admin, email, display_name, public_slug) "
+        "VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+        name, security.hash_password(body.password), body.is_admin, _clean_email(body.email),
+        (body.display_name or "").strip() or None, slug)
     return {"id": user_id}
 
 
@@ -465,7 +591,9 @@ async def update_user(user_id: int, body: UserEdit, user=Depends(security.requir
                 raise HTTPException(404, "No such user")
             if target["is_admin"] and not body.is_admin and await _last_admin(con, user_id):
                 raise HTTPException(400, "There must be at least one administrator")
-            await con.execute("UPDATE users SET is_admin = $2 WHERE id = $1", user_id, body.is_admin)
+            await con.execute(
+                "UPDATE users SET is_admin = $2, email = $3, display_name = $4 WHERE id = $1",
+                user_id, body.is_admin, _clean_email(body.email), (body.display_name or "").strip() or None)
             if body.password:
                 await con.execute("UPDATE users SET password_hash = $2 WHERE id = $1",
                                   user_id, security.hash_password(body.password))

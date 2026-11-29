@@ -256,7 +256,7 @@ class Ingestor:
     async def process(self, node_id: int, items, remote_ip: str | None = None, status: dict | None = None) -> int:
         """items: iterable of (epoch_seconds or None, sentence). Returns sentences accepted."""
         now_wall = time.time()
-        accepted = 0
+        accepted = complete = 0       # sentences taken in, whole messages (packets) they made
         ops, updates = [], {}
         for ts, line in items:
             done = self._assemble(node_id, line)
@@ -264,6 +264,7 @@ class Ingestor:
                 accepted += 1
             if not done:
                 continue
+            complete += 1
             payload_key, sentences = done
             try:
                 ts = float(ts) if ts is not None else now_wall
@@ -296,7 +297,7 @@ class Ingestor:
                 await con.execute(
                     "UPDATE nodes SET last_seen = now(), last_ip = COALESCE($2, last_ip), "
                     "msg_total = msg_total + $3, status = COALESCE($4::jsonb, status) WHERE id = $1",
-                    node_id, remote_ip, accepted, json.dumps(status) if status is not None else None,
+                    node_id, remote_ip, complete, json.dumps(status) if status is not None else None,
                 )
         for u in updates.values():
             self.hub.broadcast({"type": "vessel", "vessel": u})

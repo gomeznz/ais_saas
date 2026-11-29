@@ -2,7 +2,7 @@
 
 Self-hosted AIS server: receivers ("nodes") feed it, it decodes and stores what they hear, and shows it on a live map. Runs anywhere Docker runs; nothing is tied to a hosting platform.
 
-**In this version:** database, node ingest, RTL-SDR node agent, dashboard, live map with chart layers, user accounts (administrators and users), node and settings pages.
+**In this version:** database, node ingest, RTL-SDR node agent, dashboard, live map with chart layers, user accounts (administrators and receiver owners), receiver lights on the map, public owner pages.
 **Still to come:** tenants and fleets (step 2), zones with crossing events and an API for the Vessel Movement Log (step 3), aggregator feeds (step 4).
 
 ```
@@ -30,7 +30,10 @@ Open `http://<vm-address>:8000`. The first visit asks you to create the administ
 - **Dashboard** (the home page): vessels in range, nodes online, messages per hour over the last day, most recently heard vessels.
 - **Live map**: vessels, base stations and aids to navigation; click one for details and its last 24 h track.
 - **Nodes**: add a node, get its key, see each node's status and contribution.
-- **Users**: add people, make them administrators or ordinary users, reset passwords. Ordinary users see only the dashboard and live map. Everyone changes their own password by selecting their name at the top right.
+- **Receivers** (called "My receivers" for owners): every node, its owner, status and contribution. Add or edit a receiver, set its location by selecting a point on a map, and change its type. Changing the type changes how it connects: an RTL-SDR node gets a key, a dedicated receiver is matched on its source IP.
+- **Receiver lights on the live map**: each receiver with a location shows as a green (online) or red (offline or never seen) light. Point at one for its statistics.
+- **Public pages**: each owner has a page at `/p/<name>` that needs no sign-in and lists their receivers with packet counts. It never shows addresses or positions, and the owner can switch it off under their account.
+- **Users**: add people, make them administrators or owners, reset passwords. Owners see the dashboard and live map and manage only their own receivers, email and public page. Everyone changes their own password by selecting their name at the top right.
 - **Settings**: history retention, track point spacing, map starting view, map layers.
 
 ### Map layers

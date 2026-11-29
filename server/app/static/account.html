@@ -4,6 +4,16 @@
 <body>
 <main class="page" style="max-width:520px">
   <h1>Your account</h1><p class="sub" id="who"></p>
+  <form id="d" class="card" style="margin-bottom:16px">
+    <h2 style="margin-top:0">Your details</h2>
+    <label for="email">Email</label><input id="email" type="email" maxlength="200" autocomplete="email">
+    <label for="display">Name shown on your public page</label><input id="display" maxlength="80" placeholder="e.g. Bluff Coastguard">
+    <label for="pub">Public page</label>
+    <select id="pub"><option value="1">On: anyone with the link can see it</option><option value="0">Off</option></select>
+    <p class="small">Your public page lists your receivers and how many packets each has sent through the network. It never shows addresses or positions. <a id="publink" target="_blank" rel="noopener"></a></p>
+    <div id="dnote" class="msg" hidden></div>
+    <p><button class="primary" type="submit">Save details</button></p>
+  </form>
   <form id="f" class="card">
     <h2 style="margin-top:0">Change password</h2>
     <label for="cur">Current password</label><input id="cur" type="password" autocomplete="current-password" required>
@@ -19,7 +29,18 @@
 (async () => {
   const $ = id => document.getElementById(id);
   const st = await startPage('/account'); if (!st) return;
-  $('who').textContent = `Signed in as ${st.user} (${st.is_admin ? 'administrator' : 'user'}).`;
+  $('who').textContent = `Signed in as ${st.user} (${st.is_admin ? 'administrator' : 'owner'}).`;
+  const a = await api('/api/account');
+  $('email').value = a.email || ''; $('display').value = a.display_name || ''; $('pub').value = a.public_enabled ? '1' : '0';
+  const url = location.origin + '/p/' + a.public_slug; $('publink').href = url; $('publink').textContent = url;
+  $('d').onsubmit = async e => {
+    e.preventDefault(); const n = $('dnote');
+    try {
+      await api('/api/account', 'PUT', {email: $('email').value.trim() || null, display_name: $('display').value.trim() || null, public_enabled: $('pub').value === '1'});
+      n.className = 'msg good'; n.textContent = 'Saved.';
+    } catch (ex) { n.className = 'msg err'; n.textContent = ex.message; }
+    n.hidden = false;
+  };
   $('f').onsubmit = async e => {
     e.preventDefault(); const note = $('note');
     try {
