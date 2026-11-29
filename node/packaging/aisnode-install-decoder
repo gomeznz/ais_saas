@@ -1,0 +1,50 @@
+#!/bin/bash
+# Installs AIS-catcher (the decoder the AIS node agent runs) using the
+# AIS-catcher project's own installer, then stops its stand-alone service so
+# it doesn't hold the RTL-SDR dongle. Safe to run again.
+#   sudo aisnode-install-decoder
+set -u
+STATUS=/run/aisnode-decoder.status
+say() { echo "aisnode-install-decoder: $*"; }
+finish() { echo "$1" > "$STATUS"; chmod 644 "$STATUS"; }
+
+if [ "$(id -u)" -ne 0 ]; then echo "Run with sudo." >&2; exit 1; fi
+
+if [ "${1:-}" = "--wait" ]; then
+  # Started from the package install: let apt/dpkg finish first (up to 15 minutes).
+  for _ in $(seq 1 450); do
+    pgrep -x dpkg >/dev/null || pgrep -x apt >/dev/null || pgrep -x apt-get >/dev/null || break
+    sleep 2
+  done
+fi
+
+if command -v AIS-catcher >/dev/null 2>&1; then
+  say "AIS-catcher is already installed."
+else
+  finish installing
+  say "downloading and installing AIS-catcher (this can take several minutes)"
+  SCRIPT="$(mktemp)"
+  if ! curl -fsSL --retry 5 --retry-delay 5 -o "$SCRIPT" \
+       https://raw.githubusercontent.com/jvde-github/AIS-catcher/main/scripts/aiscatcher-install; then
+    finish "failed: could not download the AIS-catcher installer (no internet?)"
+    say "could not download the installer; check the internet connection and run this again."
+    rm -f "$SCRIPT"; exit 1
+  fi
+  # -p = use the project's prebuilt package (it falls back to building from source).
+  # --no-systemd = don't create AIS-catcher's own service; this agent runs the decoder.
+  bash "$SCRIPT" -p --no-systemd
+  rm -f "$SCRIPT"
+  if ! command -v AIS-catcher >/dev/null 2>&1; then
+    finish "failed: the AIS-catcher installer did not complete"
+    say "AIS-catcher was not installed. Run this command again to see the installer's output."
+    exit 1
+  fi
+fi
+
+# The agent runs AIS-catcher itself; its own service must not claim the dongle.
+for svc in ais-catcher aiscatcher; do
+  systemctl disable --now "$svc.service" >/dev/null 2>&1 || true
+done
+finish done
+if [ -d /run/systemd/system ]; then systemctl try-restart aisnode.service >/dev/null 2>&1 || true; fi
+say "done."

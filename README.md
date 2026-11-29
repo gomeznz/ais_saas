@@ -63,24 +63,27 @@ If a saved address can't be used at start-up (for instance the server's IP chang
 
 ## RTL-SDR node (Raspberry Pi)
 
-1. On the platform's **Nodes** page, add a node of type "RTL-SDR node" and copy the key (shown once).
-2. On the Pi, with the dongle plugged in:
+The node software is one package, `aisnode_<version>_all.deb`. It works on any Raspberry Pi OS or Debian-based system with Python 3.9 or newer (Raspberry Pi 3, 4, 5 and Zero 2 W; the original Pi and Zero are too slow for the decoder).
+
+1. On the platform's **Receivers** page, add a receiver of type "RTL-SDR node" and copy the key (shown once).
+2. Copy the `.deb` to the Pi, plug in the dongle, and install it:
 
    ```bash
-   sudo apt install -y git
-   git clone https://github.com/gomeznz/ais_saas.git
-   cd ais_saas/node
-   sudo ./install.sh
+   sudo apt install ./aisnode_1.1.0_all.deb
    ```
 
-3. Open `http://<pi-address>:8080`, enter the server address and the key, and set gain and PPM if needed. Changes take effect immediately.
+   This sets up the service, the dongle permissions, and blocks the TV driver that would otherwise claim the dongle. On first start it also downloads [AIS-catcher](https://github.com/jvde-github/AIS-catcher), the decoder, in the background, which needs internet and takes a few minutes.
+3. Open `http://<pi-address>:8080`, enter the server address and the key, and set gain, PPM and bias tee if needed. Changes take effect immediately. The page shows when the decoder has finished installing.
 
-The agent runs [AIS-catcher](https://github.com/jvde-github/AIS-catcher) for decoding and forwards the NMEA sentences in batches every few seconds. If the link drops it holds up to 50,000 sentences in memory and sends them, with their original receive times, when the link returns (a power cut loses that buffer). The setup page shows receiver state, message rate, link state and AIS-catcher's own log, which is the first place to look if the dongle isn't found.
+To build the package yourself, on the Pi or any Debian or Ubuntu machine: `./node/build-deb.sh` (output in `node/dist/`). `sudo ./node/install.sh` builds and installs in one go. Pushing a tag such as `node-v1.1.0` makes GitHub build the package and attach it to a release.
+
+The agent forwards NMEA sentences in batches every few seconds. If the link drops it holds up to 50,000 sentences in memory and sends them, with their original receive times, when the link returns (a power cut loses that buffer). The setup page shows receiver state, message rate, link state and AIS-catcher's own log, which is the first place to look if the dongle isn't found.
 
 Notes:
 
 - The setup page is open to the local network until you set a page password on it.
-- RTL-SDR Blog V4 dongles need a recent RTL-SDR driver. If AIS-catcher's log shows the dongle but nothing is ever decoded, install the RTL-SDR Blog drivers and restart the `aisnode` service.
+- Upgrade by installing a newer `.deb` the same way; settings are kept. `sudo apt remove aisnode` removes it, `sudo apt purge aisnode` also removes its settings.
+- If the decoder download failed (no internet at the time), run `sudo aisnode-install-decoder`.
 - Service control: `sudo systemctl status aisnode`, `sudo journalctl -u aisnode -f`.
 
 ## Dedicated receivers (UDP)

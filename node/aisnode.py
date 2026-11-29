@@ -23,9 +23,10 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0"
+VERSION = "1.1.0"
 STATE_DIR = os.environ.get("AISNODE_STATE", "/var/lib/aisnode")
 STATE_FILE = os.path.join(STATE_DIR, "state.json")
+DECODER_STATUS = "/run/aisnode-decoder.status"      # written by aisnode-install-decoder
 WEB_PORT = int(os.environ.get("AISNODE_WEB_PORT", "8080"))
 NMEA_PORT = int(os.environ.get("AISNODE_NMEA_PORT", "10111"))   # AIS-catcher -> agent, loopback only
 QUEUE_MAX = 50000        # sentences held while the server can't be reached (oldest dropped first)
@@ -37,6 +38,7 @@ DEFAULTS = {
     "server_url": "", "node_key": "",
     "gain": "auto",          # "auto" or tuner gain in dB
     "rtl_agc": False,
+    "bias_tee": False,       # powers a masthead amplifier through the coax (dongles that support it)
     "ppm": 0,
     "device_serial": "",     # blank = first RTL-SDR found
     "page_password": "",     # stored hashed; blank = setup page is open on the LAN
@@ -99,6 +101,20 @@ def find_ais_catcher():
         "/usr/bin/AIS-catcher" if os.path.exists("/usr/bin/AIS-catcher") else None)
 
 
+def decoder_status():
+    """AIS-catcher is missing: say whether the package's installer is still fetching it."""
+    try:
+        with open(DECODER_STATUS) as f:
+            state = f.read().strip()
+    except OSError:
+        state = ""
+    if state == "installing":
+        return "installing the AIS-catcher decoder (first start only, can take several minutes)"
+    if state.startswith("failed"):
+        return "AIS-catcher could not be installed: run 'sudo aisnode-install-decoder' on the node"
+    return "AIS-catcher is not installed: run 'sudo aisnode-install-decoder' on the node"
+
+
 def receiver_command(exe):
     with lock:
         s = dict(settings)
@@ -107,6 +123,8 @@ def receiver_command(exe):
         cmd += ["-d", str(s["device_serial"])]
     gain = str(s["gain"]).strip().lower() or "auto"
     cmd += ["-gr", "tuner", gain, "rtlagc", "ON" if s["rtl_agc"] else "OFF"]
+    if s["bias_tee"]:
+        cmd += ["biastee", "ON"]
     if int(s["ppm"]):
         cmd += ["-p", str(int(s["ppm"]))]
     cmd += ["-u", "127.0.0.1", str(NMEA_PORT), "-q", "-v", "60"]
@@ -119,8 +137,8 @@ def receiver_loop():
         restart_receiver.clear()
         exe = find_ais_catcher()
         if not exe:
-            stats["receiver"] = "AIS-catcher is not installed"
-            restart_receiver.wait(30)
+            stats["receiver"] = decoder_status()
+            restart_receiver.wait(10)
             continue
         cmd = receiver_command(exe)
         note("Starting: " + " ".join(cmd))
@@ -276,6 +294,7 @@ pre{background:#0b151d;border-radius:6px;padding:10px;overflow:auto;max-height:2
 <div class="grid">
 <div><label for="gain">Tuner gain (dB, or auto)</label><input id="gain" placeholder="auto"></div>
 <div><label for="rtl_agc">RTL AGC</label><select id="rtl_agc"><option value="0">Off</option><option value="1">On</option></select></div>
+<div><label for="bias_tee">Bias tee (powers a masthead amplifier)</label><select id="bias_tee"><option value="0">Off</option><option value="1">On</option></select></div>
 <div><label for="ppm">Frequency correction (PPM)</label><input id="ppm" type="number" min="-150" max="150" step="1"></div>
 <div><label for="device_serial">Dongle serial (blank = first found)</label><input id="device_serial"></div>
 </div>
@@ -301,12 +320,12 @@ async function load(){
   $('log').textContent=d.log.join('\n');
   $('keystate').textContent=c.has_key?'(set)':'(not set)';
   $('pwstate').textContent=c.has_password?'(set)':'(none)';
-  if(!filled){filled=true;$('server_url').value=c.server_url;$('gain').value=c.gain;$('rtl_agc').value=c.rtl_agc?'1':'0';
+  if(!filled){filled=true;$('server_url').value=c.server_url;$('gain').value=c.gain;$('rtl_agc').value=c.rtl_agc?'1':'0';$('bias_tee').value=c.bias_tee?'1':'0';
     $('ppm').value=c.ppm;$('device_serial').value=c.device_serial;}
 }
 $('f').onsubmit=async e=>{e.preventDefault();
   const body={server_url:$('server_url').value,node_key:$('node_key').value,gain:$('gain').value,
-    rtl_agc:$('rtl_agc').value==='1',ppm:Number($('ppm').value||0),device_serial:$('device_serial').value,
+    rtl_agc:$('rtl_agc').value==='1',bias_tee:$('bias_tee').value==='1',ppm:Number($('ppm').value||0),device_serial:$('device_serial').value,
     page_password:$('page_password').value};
   const r=await fetch('api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const d=await r.json();$('saved').textContent=r.ok?'Saved.':d.error;$('saved').className=r.ok?'ok':'bad';
@@ -336,6 +355,7 @@ def validate(body):
         gain = ("%.1f" % g)
     out["gain"] = gain
     out["rtl_agc"] = bool(body.get("rtl_agc"))
+    out["bias_tee"] = bool(body.get("bias_tee"))
     try:
         ppm = int(body.get("ppm") or 0)
     except (TypeError, ValueError):
@@ -396,7 +416,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/status":
             with lock:
                 s = settings
-                shown = {"server_url": s["server_url"], "gain": s["gain"], "rtl_agc": s["rtl_agc"], "ppm": s["ppm"],
+                shown = {"server_url": s["server_url"], "gain": s["gain"], "rtl_agc": s["rtl_agc"], "bias_tee": s["bias_tee"], "ppm": s["ppm"],
                          "device_serial": s["device_serial"], "has_key": bool(s["node_key"]),
                          "has_password": bool(s["page_password"])}
                 queued = len(queue)
@@ -426,9 +446,9 @@ class Handler(BaseHTTPRequestHandler):
         if error:
             return self._send(400, json.dumps({"error": error}))
         with lock:
-            radio_before = (settings["gain"], settings["rtl_agc"], settings["ppm"], settings["device_serial"])
+            radio_before = (settings["gain"], settings["rtl_agc"], settings["bias_tee"], settings["ppm"], settings["device_serial"])
             settings.update(clean)
-            radio_after = (settings["gain"], settings["rtl_agc"], settings["ppm"], settings["device_serial"])
+            radio_after = (settings["gain"], settings["rtl_agc"], settings["bias_tee"], settings["ppm"], settings["device_serial"])
         try:
             save_settings()
         except Exception as e:

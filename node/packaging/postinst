@@ -1,0 +1,32 @@
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+  getent group plugdev >/dev/null || groupadd --system plugdev
+  if ! id aisnode >/dev/null 2>&1; then
+    useradd --system --home-dir /var/lib/aisnode --shell /usr/sbin/nologin --groups plugdev aisnode
+  fi
+  usermod -a -G plugdev aisnode
+  install -d -o aisnode -g aisnode -m 750 /var/lib/aisnode
+
+  udevadm control --reload-rules >/dev/null 2>&1 || true
+  udevadm trigger --subsystem-match=usb >/dev/null 2>&1 || true
+  modprobe -r dvb_usb_rtl28xxu >/dev/null 2>&1 || true
+
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable aisnode.service aisnode-decoder.service >/dev/null 2>&1 || true
+    systemctl restart aisnode.service || true
+    # Fetches AIS-catcher in the background if it isn't there yet.
+    systemctl start --no-block aisnode-decoder.service >/dev/null 2>&1 || true
+  fi
+
+  IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+  echo
+  echo "AIS node installed. Open its setup page from a computer on the same network:"
+  echo "    http://${IP:-<this-pi-address>}:8080"
+  echo "Enter the server address and the node key from the platform's Receivers page."
+  if ! command -v AIS-catcher >/dev/null 2>&1; then
+    echo "The AIS-catcher decoder is being installed in the background; the setup page shows when it is ready."
+  fi
+fi
+exit 0

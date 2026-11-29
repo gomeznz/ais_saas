@@ -1,0 +1,25 @@
+name: Node package
+# Builds the Raspberry Pi node package. On a tag like node-v1.1.0 it is also
+# attached to a GitHub release.
+on:
+  push:
+    tags: ["node-v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build .deb
+        run: ./node/build-deb.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aisnode-deb
+          path: node/dist/*.deb
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" node/dist/*.deb --title "AIS node ${GITHUB_REF_NAME#node-v}" --notes "Install on the Pi with: sudo apt install ./aisnode_${GITHUB_REF_NAME#node-v}_all.deb"
