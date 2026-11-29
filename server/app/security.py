@@ -68,6 +68,13 @@ async def require_user(request: Request):
     return user
 
 
+async def require_admin(request: Request):
+    user = await require_user(request)
+    if not user["is_admin"]:
+        raise HTTPException(403, "Only an administrator can do that")
+    return user
+
+
 async def ws_user(ws: WebSocket):
     return await user_for_token(ws.cookies.get(SESSION_COOKIE))
 

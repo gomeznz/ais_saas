@@ -2,7 +2,7 @@
 
 Self-hosted AIS server: receivers ("nodes") feed it, it decodes and stores what they hear, and shows it on a live map. Runs anywhere Docker runs; nothing is tied to a hosting platform.
 
-**Step 1 (this version):** database, node ingest, RTL-SDR node agent, live map, node and settings pages, one administrator account.
+**In this version:** database, node ingest, RTL-SDR node agent, dashboard, live map with chart layers, user accounts (administrators and users), node and settings pages.
 **Still to come:** tenants and fleets (step 2), zones with crossing events and an API for the Vessel Movement Log (step 3), aggregator feeds (step 4).
 
 ```
@@ -27,8 +27,10 @@ sudo docker compose up -d --build
 
 Open `http://<vm-address>:8000`. The first visit asks you to create the administrator account. Everything after that is done in the web pages:
 
+- **Dashboard** (the home page): vessels in range, nodes online, messages per hour over the last day, most recently heard vessels.
 - **Live map**: vessels, base stations and aids to navigation; click one for details and its last 24 h track.
 - **Nodes**: add a node, get its key, see each node's status and contribution.
+- **Users**: add people, make them administrators or ordinary users, reset passwords. Ordinary users see only the dashboard and live map. Everyone changes their own password by selecting their name at the top right.
 - **Settings**: history retention, track point spacing, map starting view, map layers.
 
 ### Map layers

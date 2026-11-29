@@ -133,6 +133,6 @@ document.addEventListener('click', async e => {
   } catch (ex) { showErr(ex); }
 });
 
-(async () => { if (!await startPage('/nodes')) return; load(); setInterval(() => { if (!editing) load(); }, 10000); })();
+(async () => { if (!await startPage('/nodes', true)) return; load(); setInterval(() => { if (!editing) load(); }, 10000); })();
 </script>
 </body></html>

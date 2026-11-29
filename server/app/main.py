@@ -141,8 +141,9 @@ def _page(name: str):
     return handler
 
 
-for route, page in (("/", "map.html"), ("/login", "login.html"), ("/setup", "login.html"),
-                    ("/nodes", "nodes.html"), ("/settings", "settings.html")):
+for route, page in (("/", "dashboard.html"), ("/map", "map.html"), ("/login", "login.html"),
+                    ("/setup", "login.html"), ("/nodes", "nodes.html"), ("/settings", "settings.html"),
+                    ("/users", "users.html"), ("/account", "account.html")):
     app.add_api_route(route, _page(page), include_in_schema=False)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
@@ -172,7 +173,8 @@ def _session_response(request: Request, token: str) -> JSONResponse:
 async def state(request: Request):
     users = await db.pool.fetchval("SELECT count(*) FROM users")
     user = await security.user_for_token(request.cookies.get(security.SESSION_COOKIE))
-    return {"setup_needed": users == 0, "user": user["username"] if user else None}
+    return {"setup_needed": users == 0, "user": user["username"] if user else None,
+            "is_admin": bool(user and user["is_admin"])}
 
 
 @app.post("/api/setup")
@@ -187,7 +189,7 @@ async def setup(body: Credentials, request: Request):
                 raise HTTPException(409, "Setup has already been done")
             user_id = await con.fetchval(
                 "INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id",
-                body.username.strip(), security.hash_password(body.password))
+                body.username.strip().lower(), security.hash_password(body.password))
     return _session_response(request, await security.create_session(user_id))
 
 
@@ -196,11 +198,13 @@ async def login(body: Credentials, request: Request):
     ip = client_ip(request)
     if throttle.blocked(ip):
         raise HTTPException(429, "Too many attempts. Wait a minute and try again.")
-    row = await db.pool.fetchrow("SELECT id, password_hash FROM users WHERE username = $1", body.username.strip())
+    row = await db.pool.fetchrow("SELECT id, password_hash FROM users WHERE lower(username) = $1",
+                                body.username.strip().lower())
     if not row or not security.verify_password(body.password, row["password_hash"]):
         throttle.fail(ip)
         raise HTTPException(401, "Wrong username or password")
     throttle.clear(ip)
+    await db.pool.execute("UPDATE users SET last_login = now() WHERE id = $1", row["id"])
     return _session_response(request, await security.create_session(row["id"]))
 
 
@@ -322,7 +326,7 @@ async def _nodes_changed():
 
 
 @app.get("/api/nodes")
-async def list_nodes(user=Depends(security.require_user)):
+async def list_nodes(user=Depends(security.require_admin)):
     rows = await db.pool.fetch("""
         SELECT n.id, n.name, n.kind, n.udp_source, n.enabled, n.lat, n.lon, n.last_ip, n.msg_total, n.status,
                extract(epoch FROM n.last_seen) AS last_seen,
@@ -351,7 +355,7 @@ async def list_nodes(user=Depends(security.require_user)):
 
 
 @app.post("/api/nodes")
-async def create_node(body: NodeIn, user=Depends(security.require_user)):
+async def create_node(body: NodeIn, user=Depends(security.require_admin)):
     body = _clean_node(body)
     key = security.new_node_key() if body.kind == "agent" else None
     try:
@@ -369,7 +373,7 @@ async def create_node(body: NodeIn, user=Depends(security.require_user)):
 
 
 @app.put("/api/nodes/{node_id}")
-async def update_node(node_id: int, body: NodeIn, user=Depends(security.require_user)):
+async def update_node(node_id: int, body: NodeIn, user=Depends(security.require_admin)):
     body = _clean_node(body)
     current = await db.pool.fetchrow("SELECT kind FROM nodes WHERE id = $1", node_id)
     if not current:
@@ -389,7 +393,7 @@ async def update_node(node_id: int, body: NodeIn, user=Depends(security.require_
 
 
 @app.post("/api/nodes/{node_id}/key")
-async def rotate_key(node_id: int, user=Depends(security.require_user)):
+async def rotate_key(node_id: int, user=Depends(security.require_admin)):
     key = security.new_node_key()
     done = await db.pool.execute(
         "UPDATE nodes SET key_hash = $2 WHERE id = $1 AND kind = 'agent'", node_id, security.sha256(key))
@@ -399,10 +403,140 @@ async def rotate_key(node_id: int, user=Depends(security.require_user)):
 
 
 @app.delete("/api/nodes/{node_id}")
-async def delete_node(node_id: int, user=Depends(security.require_user)):
+async def delete_node(node_id: int, user=Depends(security.require_admin)):
     await db.pool.execute("DELETE FROM nodes WHERE id = $1", node_id)
     await _nodes_changed()
     return {"ok": True}
+
+
+# ---- users ------------------------------------------------------------------
+
+class UserIn(BaseModel):
+    username: str = Field(min_length=2, max_length=64, pattern=r"^[A-Za-z0-9._@-]+$")
+    password: str = Field(min_length=10, max_length=256)
+    is_admin: bool = False
+
+
+class UserEdit(BaseModel):
+    is_admin: bool
+    password: str | None = Field(default=None, min_length=10, max_length=256)
+
+
+class PasswordChange(BaseModel):
+    current: str = Field(min_length=1, max_length=256)
+    new: str = Field(min_length=10, max_length=256)
+
+
+@app.get("/api/users")
+async def list_users(user=Depends(security.require_admin)):
+    rows = await db.pool.fetch("""
+        SELECT u.id, u.username, u.is_admin, extract(epoch FROM u.created_at) AS created_at,
+               extract(epoch FROM u.last_login) AS last_login
+        FROM users u ORDER BY u.username""")
+    return {"users": [{**dict(r), "created_at": float(r["created_at"]),
+                       "last_login": float(r["last_login"]) if r["last_login"] is not None else None}
+                      for r in rows],
+            "me": user["id"], "now": time.time()}
+
+
+@app.post("/api/users")
+async def create_user(body: UserIn, user=Depends(security.require_admin)):
+    name = body.username.strip().lower()
+    if await db.pool.fetchval("SELECT 1 FROM users WHERE lower(username) = $1", name):
+        raise HTTPException(409, "That username is already taken")
+    user_id = await db.pool.fetchval(
+        "INSERT INTO users (username, password_hash, is_admin) VALUES ($1, $2, $3) RETURNING id",
+        name, security.hash_password(body.password), body.is_admin)
+    return {"id": user_id}
+
+
+async def _last_admin(con, user_id: int) -> bool:
+    """True if user_id is the only administrator left."""
+    return not await con.fetchval("SELECT 1 FROM users WHERE is_admin AND id <> $1 LIMIT 1", user_id)
+
+
+@app.put("/api/users/{user_id}")
+async def update_user(user_id: int, body: UserEdit, user=Depends(security.require_admin)):
+    async with db.pool.acquire() as con:
+        async with con.transaction():
+            await con.execute("LOCK TABLE users IN EXCLUSIVE MODE")
+            target = await con.fetchrow("SELECT id, is_admin FROM users WHERE id = $1", user_id)
+            if not target:
+                raise HTTPException(404, "No such user")
+            if target["is_admin"] and not body.is_admin and await _last_admin(con, user_id):
+                raise HTTPException(400, "There must be at least one administrator")
+            await con.execute("UPDATE users SET is_admin = $2 WHERE id = $1", user_id, body.is_admin)
+            if body.password:
+                await con.execute("UPDATE users SET password_hash = $2 WHERE id = $1",
+                                  user_id, security.hash_password(body.password))
+                await con.execute("DELETE FROM sessions WHERE user_id = $1", user_id)   # signs them out everywhere
+    return {"ok": True}
+
+
+@app.delete("/api/users/{user_id}")
+async def delete_user(user_id: int, user=Depends(security.require_admin)):
+    if user_id == user["id"]:
+        raise HTTPException(400, "You can't delete the account you are signed in with")
+    async with db.pool.acquire() as con:
+        async with con.transaction():
+            await con.execute("LOCK TABLE users IN EXCLUSIVE MODE")
+            if await _last_admin(con, user_id):
+                raise HTTPException(400, "There must be at least one administrator")
+            await con.execute("DELETE FROM users WHERE id = $1", user_id)
+    return {"ok": True}
+
+
+@app.post("/api/password")
+async def change_password(body: PasswordChange, request: Request, user=Depends(security.require_user)):
+    stored = await db.pool.fetchval("SELECT password_hash FROM users WHERE id = $1", user["id"])
+    if not security.verify_password(body.current, stored):
+        raise HTTPException(400, "The current password is wrong")
+    token = request.cookies.get(security.SESSION_COOKIE)
+    await db.pool.execute("UPDATE users SET password_hash = $2 WHERE id = $1",
+                          user["id"], security.hash_password(body.new))
+    # Sign out every other browser; keep this one.
+    await db.pool.execute("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2",
+                          user["id"], security.sha256(token))
+    return {"ok": True}
+
+
+# ---- dashboard --------------------------------------------------------------
+
+@app.get("/api/dashboard")
+async def dashboard(user=Depends(security.require_user)):
+    s = await db.get_settings()
+    timeout = int(float(s["vessel_timeout_min"]))
+    counts = await db.pool.fetchrow("""
+        SELECT count(*) FILTER (WHERE kind IN ('vessel','sar') AND last_seen > now() - make_interval(mins => $1)) AS now,
+               count(*) FILTER (WHERE kind IN ('vessel','sar') AND last_seen > now() - make_interval(mins => $1)
+                                AND sog > 0.5) AS under_way,
+               count(*) FILTER (WHERE kind IN ('vessel','sar') AND last_seen > now() - interval '24 hours') AS day,
+               count(*) FILTER (WHERE kind = 'vessel' AND ais_class = 'A' AND last_seen > now() - interval '24 hours') AS class_a,
+               count(*) FILTER (WHERE kind = 'vessel' AND ais_class = 'B' AND last_seen > now() - interval '24 hours') AS class_b,
+               count(*) FILTER (WHERE kind = 'base' AND last_seen > now() - interval '24 hours') AS base,
+               count(*) FILTER (WHERE kind = 'aton' AND last_seen > now() - interval '24 hours') AS aton,
+               count(*) FILTER (WHERE kind = 'sar' AND last_seen > now() - interval '24 hours') AS sar
+        FROM vessels""", timeout)
+    # Unique messages per hour = messages some node was first to report.
+    hours = {int(r["h"]): int(r["n"]) for r in await db.pool.fetch(
+        "SELECT extract(epoch FROM hour)::bigint AS h, sum(firsts) AS n FROM node_stats "
+        "WHERE hour > now() - interval '24 hours' GROUP BY hour")}
+    for (_node, hour), (_msgs, firsts, _rng) in ingestor.stats.items():     # not yet flushed
+        hours[hour] = hours.get(hour, 0) + firsts
+    this_hour = int(time.time() // 3600) * 3600
+    series = [{"t": h, "n": hours.get(h, 0)} for h in range(this_hour - 23 * 3600, this_hour + 1, 3600)]
+    nodes = await db.pool.fetch(
+        "SELECT id, name, kind, enabled, extract(epoch FROM last_seen) AS last_seen FROM nodes ORDER BY name")
+    recent = await db.pool.fetch(
+        f"SELECT {VESSEL_COLS} FROM vessels WHERE kind IN ('vessel','sar') ORDER BY last_seen DESC LIMIT 10")
+    return {
+        "now": time.time(), "timeout_min": timeout,
+        "vessels": {k: counts[k] for k in ("now", "under_way", "day", "class_a", "class_b", "base", "aton", "sar")},
+        "hourly": series,
+        "nodes": [{"id": n["id"], "name": n["name"], "kind": n["kind"], "enabled": n["enabled"],
+                   "last_seen": float(n["last_seen"]) if n["last_seen"] is not None else None} for n in nodes],
+        "recent": [_row(r) for r in recent],
+    }
 
 
 # ---- settings ---------------------------------------------------------------
@@ -445,12 +579,12 @@ class SettingsIn(BaseModel):
 
 
 @app.get("/api/settings")
-async def get_settings(user=Depends(security.require_user)):
+async def get_settings(user=Depends(security.require_admin)):
     return await db.get_settings()
 
 
 @app.put("/api/settings")
-async def put_settings(body: SettingsIn, user=Depends(security.require_user)):
+async def put_settings(body: SettingsIn, user=Depends(security.require_admin)):
     body.map_chart_url = clean_tile_url(body.map_chart_url)
     body.map_aerial_url = clean_tile_url(body.map_aerial_url)
     await db.put_settings({k: str(v) for k, v in body.model_dump().items()})

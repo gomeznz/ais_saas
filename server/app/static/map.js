@@ -1,6 +1,6 @@
 // Live map: loads current vessels, then follows updates over a WebSocket.
 const vessels = new Map();
-let map, popup, selected = null, timeoutMin = 60, clockSkew = 0, dirty = true, listDirty = true;
+let isAdmin = false, map, popup, selected = null, timeoutMin = 60, clockSkew = 0, dirty = true, listDirty = true;
 
 const COLOURS = {A: '#1f6feb', B: '#b3478f', sar: '#e2574c', old: '#7d8894'};
 const NAV = ['Under way using engine', 'At anchor', 'Not under command', 'Restricted manoeuvrability',
@@ -152,7 +152,7 @@ function layerSwitcher(cfg, hasCharts, hasAerial) {
   box.innerHTML = options.map(([id, name]) =>
       `<label><input type="radio" name="base" value="${id}" ${id === base ? 'checked' : ''}> ${name}</label>`).join('') +
     `<hr><label><input type="checkbox" id="marks" ${marks ? 'checked' : ''}> Seamarks</label>` +
-    (hasCharts ? '' : '<div class="hint">Add nautical charts in <a href="/settings">Settings</a></div>');
+    (hasCharts || !isAdmin ? '' : '<div class="hint">Add nautical charts in <a href="/settings">Settings</a></div>');
   document.getElementById('map').appendChild(box);
   box.addEventListener('change', e => {
     if (e.target.name === 'base') { base = e.target.value; remember('ais.base', base); }
@@ -174,7 +174,7 @@ function connect() {
 }
 
 (async () => {
-  if (!await startPage('/')) return;
+  const st = await startPage('/map'); if (!st) return; isAdmin = st.is_admin;
   const first = await api('/api/vessels');
   timeoutMin = first.timeout_min; clockSkew = first.now - Date.now() / 1000;
   first.vessels.forEach(v => vessels.set(v.mmsi, v));
@@ -221,6 +221,8 @@ function connect() {
     map.on('mouseleave', 'vessels', () => map.getCanvas().style.cursor = '');
     layerSwitcher(cfg, hasCharts, hasAerial);
     redraw(); drawList(); window.aisReady = true;
+    const want = Number(new URLSearchParams(location.search).get('mmsi'));
+    if (want && vessels.has(want)) select(want, true);
     setInterval(() => { if (dirty) redraw(); }, 1000);
     setInterval(() => { redraw(); drawList(); }, 15000);
     setInterval(() => { if (listDirty) drawList(); }, 3000);

@@ -34,7 +34,7 @@
 <script src="/static/common.js"></script>
 <script>
 (async () => {
-  if (!await startPage('/settings')) return;
+  if (!await startPage('/settings', true)) return;
   const keys = ['retention_days', 'position_interval_s', 'vessel_timeout_min', 'map_lat', 'map_lon', 'map_zoom'];
   const text = ['map_chart_url', 'map_aerial_url', 'map_default_layer'];
   const s = await api('/api/settings');

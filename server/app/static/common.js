@@ -18,16 +18,21 @@ async function api(path, method = 'GET', body) {
   return data;
 }
 
-async function startPage(active) {
+const LOGO = '<svg class="logo" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="2.4" fill="currentColor"/><path d="M6.6 6.6a7.6 7.6 0 0 0 0 10.8M17.4 6.6a7.6 7.6 0 0 1 0 10.8M3.6 3.6a11.9 11.9 0 0 0 0 16.8M20.4 3.6a11.9 11.9 0 0 1 0 16.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+
+// adminOnly pages send ordinary users back to the dashboard.
+async function startPage(active, adminOnly = false) {
   const st = await api('/api/state');
   if (st.setup_needed) { location.href = '/setup'; return null; }
   if (!st.user) { location.href = '/login'; return null; }
+  if (adminOnly && !st.is_admin) { location.href = '/'; return null; }
   const bar = document.createElement('header');
   bar.className = 'bar';
-  const links = [['/', 'Live map'], ['/nodes', 'Nodes'], ['/settings', 'Settings']];
-  bar.innerHTML = '<span class="brand">AIS Platform</span><nav>' +
+  const links = [['/', 'Dashboard'], ['/map', 'Live map']];
+  if (st.is_admin) links.push(['/nodes', 'Nodes'], ['/users', 'Users'], ['/settings', 'Settings']);
+  bar.innerHTML = `<a class="brand" href="/">${LOGO}<span>AIS Platform</span></a><nav>` +
     links.map(([h, t]) => `<a href="${h}" class="${h === active ? 'on' : ''}">${t}</a>`).join('') +
-    `</nav><span class="who">${esc(st.user)}</span><button id="signout">Sign out</button>`;
+    `</nav><a class="who ${active === '/account' ? 'on' : ''}" href="/account" title="Your account">${esc(st.user)}</a><button id="signout">Sign out</button>`;
   document.body.prepend(bar);
   document.getElementById('signout').onclick = async () => { await api('/api/logout', 'POST'); location.href = '/login'; };
   return st;
